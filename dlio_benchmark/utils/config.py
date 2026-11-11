@@ -652,7 +652,13 @@ class ConfigArguments:
 
     @dlp.log
     def reconfigure(self, epoch_number):
-        if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
+        # Both samplers map samples to files through these lists, so the index
+        # sampler needs them shuffled as well. Every rank seeds the same way and
+        # so permutes the lists alike; with the index sampler each rank then
+        # reads its own block of the shuffled list. The PyTorch loader builds
+        # its readers before the first epoch and keeps the file order of that
+        # epoch.
+        if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
             if self.file_shuffle is not Shuffle.OFF:
                 if self.seed_change_epoch:
                     np.random.seed(self.seed + epoch_number)
@@ -1001,7 +1007,9 @@ def LoadConfig(args, config):
         if 'prefetch_size' in reader:
             args.prefetch_size = reader['prefetch_size']
         if 'file_shuffle' in reader:
-            args.file_shuffle = reader['file_shuffle']
+            # a bare `off` in YAML is read as False
+            file_shuffle = reader['file_shuffle']
+            args.file_shuffle = Shuffle.OFF if file_shuffle is False else Shuffle(file_shuffle)
         if 'file_access' in reader:
             args.file_access = FileAccess(reader['file_access'])
         if 'shuffle_size' in reader:
