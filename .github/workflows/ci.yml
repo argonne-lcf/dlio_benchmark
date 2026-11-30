@@ -91,6 +91,10 @@ jobs:
           source ${VENV_PATH}/bin/activate
           pytest tests/dlio_dataset_dimension_test.py -n 4 -v
           rm -rf outputs
+      - name: test_sampler_shuffle
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 4 pytest tests/dlio_sampler_shuffle_test.py -v
       - name: test_checkpoint_epoch
         run: |
           source ${VENV_PATH}/bin/activate

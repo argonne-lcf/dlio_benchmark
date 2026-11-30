@@ -11,7 +11,7 @@ omegaconf~=2.2.0
 pandas>=1.5.1
 psutil>=5.9.8
 pydftracer>=2.0.6
-dftracer>=2.2.0
+dftracer>=2.2.0,<2.3.0
 pytest
 pytest-xdist
 tensorflow>=2.13.1
