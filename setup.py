@@ -8,7 +8,7 @@ HYDRA_VERSION = "1.3.2"
 test_deps = [
     "pytest",
     "pytest-xdist",
-    "dftracer>=2.2.0",
+    "dftracer>=2.2.0,<2.3.0",
 ]
 core_deps = [
     "Pillow>=9.3.0",
@@ -43,7 +43,7 @@ else:
 extras = {
     "test": test_deps,
     "dftracer": [
-        "dftracer>=2.2.0",
+        "dftracer>=2.2.0,<2.3.0",
     ],
     "s3": [
         "s3torchconnector",

@@ -91,6 +91,10 @@ jobs:
           source ${VENV_PATH}/bin/activate
           pytest tests/dlio_dataset_dimension_test.py -n 4 -v
           rm -rf outputs
+      - name: test_sampler_shuffle
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_sampler_shuffle_test.py -v
       - name: test_checkpoint_epoch
         run: |
           source ${VENV_PATH}/bin/activate
@@ -212,6 +216,13 @@ jobs:
           mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_deadlock[npz-tensorflow-tensorflow-24-4]" -v
           mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_deadlock[npz-tensorflow-tensorflow-25-4]" -v
           mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_deadlock[npz-tensorflow-tensorflow-145-16]" -v
+          rm -rf data
+      - name: test_uneven_samples_multi_sample_files
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[6-64-8]" -v
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[25-6-4]" -v
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[13-50-8]" -v
           rm -rf data
       - name: test_custom_storage_root_train
         run: |
