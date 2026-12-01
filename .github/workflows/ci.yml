@@ -91,6 +91,10 @@ jobs:
           source ${VENV_PATH}/bin/activate
           pytest tests/dlio_dataset_dimension_test.py -n 4 -v
           rm -rf outputs
+      - name: test_reader_batch_padding
+        run: |
+          source ${VENV_PATH}/bin/activate
+          pytest tests/dlio_reader_padding_test.py -v
       - name: test_checkpoint_epoch
         run: |
           source ${VENV_PATH}/bin/activate
