@@ -91,13 +91,20 @@ class dlio_sampler(Sampler):
     ascending order every epoch regardless of sample_shuffle. The map is
     looked up on every __iter__ so that each epoch picks up the order built
     by the latest reconfigure() call.
+
+    The map is read from the ConfigArguments object the data loader was built
+    with (args), the one main.py keeps reconfiguring. It must not be looked up
+    through ConfigArguments.get_instance(): with read_threads=0 TorchDataset
+    runs worker_init() in this process, and unpickling the config there
+    replaces the singleton with a copy that still holds the first epoch's map.
     """
-    def __init__(self, rank, size, num_samples, epochs, dataset_type=None):
+    def __init__(self, rank, size, num_samples, epochs, dataset_type=None, args=None):
         self.size = size
         self.rank = rank
         self.num_samples = num_samples
         self.epochs = epochs
         self.dataset_type = dataset_type
+        self._args = args
         samples_per_proc = int(math.ceil(num_samples/size)) 
         start_sample = self.rank * samples_per_proc
         end_sample = (self.rank + 1) * samples_per_proc - 1
@@ -111,7 +118,7 @@ class dlio_sampler(Sampler):
     def _current_indices(self):
         if self.dataset_type is None:
             return self.indices
-        args = ConfigArguments.get_instance()
+        args = self._args if self._args is not None else ConfigArguments.get_instance()
         index_map = (args.train_global_index_map if self.dataset_type is DatasetType.TRAIN
                      else args.val_global_index_map)
         if not index_map:
@@ -134,7 +141,7 @@ class TorchDataLoader(BaseDataLoader):
         dataset = TorchDataset(self.format_type, self.dataset_type, self.epoch_number, self.num_samples,
                                self._args.read_threads, self.batch_size)
         sampler = dlio_sampler(self._args.my_rank, self._args.comm_size, self.num_samples, self._args.epochs,
-                               self.dataset_type)
+                               self.dataset_type, self._args)
         if self._args.read_threads >= 1:
             prefetch_factor = math.ceil(self._args.prefetch_size / self._args.read_threads)
         else:

@@ -35,6 +35,20 @@ NUM_FILES = 32
 EPOCHS = 4
 
 
+@pytest.fixture(autouse=True)
+def _fresh_singletons():
+    """Each test starts from fresh ConfigArguments / DLIOMPI singletons.
+
+    Building a TorchDataLoader with read_threads=0 unpickles the config in this process, which
+    resets DLIOMPI and replaces the ConfigArguments singleton (the same thing happens in a real run).
+    """
+    ConfigArguments.reset()
+    DLIOMPI.reset()
+    yield
+    ConfigArguments.reset()
+    DLIOMPI.reset()
+
+
 def _setup(shuffle, seed_change_epoch):
     DLIOMPI.get_instance().initialize()
     mpi = DLIOMPI.get_instance()
@@ -99,3 +113,77 @@ def test_sampler_shuffle_off_is_ascending():
     mpi, args, files = _setup(Shuffle.OFF, seed_change_epoch=True)
     for order in _epoch_orders(mpi, args, files):
         assert order == sorted(order)
+
+
+# --- integration: through TorchDataLoader.read(), the way main.py drives it -------------------
+# With read_threads=0, TorchDataset calls worker_init(-1) in this very process. Unpickling the
+# config there replaces the ConfigArguments singleton with a copy, while main.py keeps calling
+# reconfigure() on the original object. The sampler must follow the original one.
+
+def _loader_setup(shuffle, seed_change_epoch, read_threads):
+    from dlio_benchmark.common.enumerations import (DataLoaderSampler, DataLoaderType, FormatType)
+    mpi, args, files = _setup(shuffle, seed_change_epoch)
+    args.format = FormatType.NPZ
+    args.data_loader = DataLoaderType.PYTORCH
+    args.data_loader_sampler = DataLoaderSampler.INDEX
+    args.read_threads = read_threads
+    args.batch_size = args.batch_size_eval = 2
+    args.epochs = EPOCHS
+    args.total_samples_train = args.total_samples_eval = NUM_FILES
+    args.prefetch_size = 0
+    args.pin_memory = False
+    args.output_folder = "."
+    args.data_folder = "data"
+    args.checkpoint_folder = "checkpoints"
+    args.file_list_train = args.file_list_eval = files
+    args.train_file_map = args.val_file_map = {}
+    return mpi, args, files
+
+
+def _read_orders(dataset_type, shuffle, seed_change_epoch, read_threads):
+    from dlio_benchmark.data_loader.torch_data_loader import TorchDataLoader
+    mpi, args, files = _loader_setup(shuffle, seed_change_epoch, read_threads)
+    original = args
+    # main.py: reconfigure(1), then build both loaders, then read() train and valid
+    original.train_global_index_map, _ = original.get_global_map_index(files, NUM_FILES, 1)
+    original.val_global_index_map, _ = original.get_global_map_index(files, NUM_FILES, 1)
+    train = TorchDataLoader(original.format, DatasetType.TRAIN, 1)
+    valid = TorchDataLoader(original.format, DatasetType.VALID, 1)
+    train.read()
+    valid.read()
+    loader = train if dataset_type is DatasetType.TRAIN else valid
+    got, expected = [], []
+    for epoch in range(1, EPOCHS + 1):
+        # main.py: reconfigure(epoch) on its own (original) args object
+        original.train_global_index_map, _ = original.get_global_map_index(files, NUM_FILES, epoch)
+        original.val_global_index_map, _ = original.get_global_map_index(files, NUM_FILES, epoch)
+        current = (original.train_global_index_map if dataset_type is DatasetType.TRAIN
+                   else original.val_global_index_map)
+        expected.append([int(k) for k in current])
+        got.append(list(loader._dataset.sampler))
+    return got, expected
+
+
+@pytest.mark.parametrize("read_threads", [0, 1])
+@pytest.mark.parametrize("dataset_type", [DatasetType.TRAIN, DatasetType.VALID])
+def test_loader_read_follows_epoch_shuffle(read_threads, dataset_type):
+    got, expected = _read_orders(dataset_type, Shuffle.SEED, True, read_threads)
+    assert got == expected, "the sampler did not follow the index map of the current epoch"
+    assert len({tuple(o) for o in got}) > 1, f"read order identical across epochs: {got[0]}"
+
+
+@pytest.mark.parametrize("read_threads", [0, 1])
+def test_loader_read_fixed_seed_is_stable(read_threads):
+    got, expected = _read_orders(DatasetType.TRAIN, Shuffle.SEED, False, read_threads)
+    assert got == expected
+    assert len({tuple(o) for o in got}) == 1
+    assert got[0] != sorted(got[0]) or len(got[0]) < 2
+
+
+def test_loader_read_threads_agree():
+    """read_threads=0 and read_threads=1 hand the DataLoader the same order in every epoch."""
+    zero, _ = _read_orders(DatasetType.TRAIN, Shuffle.SEED, True, 0)
+    ConfigArguments.reset()
+    DLIOMPI.reset()
+    one, _ = _read_orders(DatasetType.TRAIN, Shuffle.SEED, True, 1)
+    assert zero == one
