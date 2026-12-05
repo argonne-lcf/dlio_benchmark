@@ -612,6 +612,51 @@ def test_uneven_samples_deadlock(fmt, framework, dataloader, num_files, batch_si
 
 
 @pytest.mark.timeout(TEST_TIMEOUT_SECONDS, method="thread")
+@pytest.mark.parametrize("fmt, framework, dataloader, num_files, num_samples_per_file, batch_size", [
+    ("indexed_binary", "pytorch", "pytorch", 2, 64, 8),
+    ("indexed_binary", "pytorch", "pytorch", 25, 6, 4),
+    ("indexed_binary", "pytorch", "pytorch", 13, 50, 8),
+    ("indexed_binary", "tensorflow", "tensorflow", 25, 6, 4),
+    ("tfrecord", "tensorflow", "tensorflow", 5, 3, 5),
+])
+def test_uneven_samples_multi_sample_files(fmt, framework, dataloader, num_files, num_samples_per_file, batch_size) -> None:
+    init()
+    clean()
+    epochs = 2
+    if comm.rank == 0:
+        logging.info("")
+        logging.info("=" * 80)
+        logging.info(f" DLIO test: uneven samples with multi-sample files ({fmt}, {num_files} files x {num_samples_per_file} samples, bs={batch_size})")
+        logging.info("=" * 80)
+    with initialize_config_dir(version_base=None, config_dir=config_dir):
+        cfg = compose(config_name='config', overrides=[
+            '++workload.workflow.train=True',
+            '++workload.workflow.generate_data=True',
+            f'++workload.framework={framework}',
+            f'++workload.reader.data_loader={dataloader}',
+            f'++workload.dataset.format={fmt}',
+            f'++workload.dataset.num_samples_per_file={num_samples_per_file}',
+            f'++workload.reader.batch_size={batch_size}',
+            '++workload.train.computation_time=0.01',
+            '++workload.evaluation.eval_time=0.005',
+            f'++workload.train.epochs={epochs}',
+            f'++workload.dataset.num_files_train={num_files}',
+            '++workload.reader.read_threads=1',
+        ])
+        benchmark = run_benchmark(cfg)
+    # No file is trimmed: the samples are aligned, and every rank runs the
+    # whole steps they allow, in every epoch.
+    steps = num_files * num_samples_per_file // (batch_size * comm.size)
+    assert benchmark.args.num_files_train == num_files
+    assert benchmark.args.total_samples_train == steps * batch_size * comm.size
+    for epoch in range(1, epochs + 1):
+        proc = benchmark.stats.output[epoch]['proc']
+        assert sum(len(proc[block]) for block in proc if block.startswith('block')) == steps
+    clean()
+    finalize()
+
+
+@pytest.mark.timeout(TEST_TIMEOUT_SECONDS, method="thread")
 @pytest.mark.parametrize("fmt, framework", [("png", "tensorflow"), ("npz", "tensorflow"),
                                             ("jpeg", "tensorflow"), ("tfrecord", "tensorflow"),
                                             ("hdf5", "tensorflow"), ("csv", "tensorflow"),
