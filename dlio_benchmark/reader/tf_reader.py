@@ -88,37 +88,43 @@ class TFReader(FormatReader):
         if len(self._file_list) == 0:
             return []
 
+        total = math.floor(len(self._file_list)/self._args.comm_size / self.batch_size * self._args.num_samples_per_file)
+        min_file_shard_samples = (len(self._file_list) // self._args.comm_size) * self._args.num_samples_per_file
+        shard_files = (len(self._file_list) >= self._args.comm_size and
+                       min_file_shard_samples >= total * self.batch_size)
+
         filenames = tf.data.Dataset.list_files(self._file_list, shuffle=False)
-        # sharding in the file list if we have enought files. 
-        if (len(self._file_list) >= self._args.comm_size):
+        # Preserve file-local reads only when every file shard can supply all
+        # first-epoch batches without entering the repeated traversal.
+        if shard_files:
             filenames = filenames.shard(num_shards=self._args.comm_size, index=self._args.my_rank)
             self.logger.debug(f"{utcnow()} shard {filenames} files index {self._args.my_rank} number {self._args.comm_size}")
-        
+
         self._dataset = tf.data.TFRecordDataset(filenames=filenames, buffer_size=self._args.transfer_size,
                                                 num_parallel_reads=self._args.read_threads)
-				  
+
+        # Otherwise shard records before shuffling or repeating. A short file
+        # shard would otherwise repeat records to fill its batches while ranks
+        # with more files omit different records. Shuffling first would make
+        # record membership rank-dependent when no common seed is used.
+        if not shard_files:
+            self._dataset = self._dataset.shard(num_shards=self._args.comm_size, index=self._args.my_rank)
+
         if self._args.sample_shuffle != Shuffle.OFF:
             if self._args.sample_shuffle == Shuffle.SEED:
                 self._dataset = self._dataset.shuffle(buffer_size=self._args.shuffle_size,
                                           seed=self._args.seed)
             else:
                 self._dataset = self._dataset.shuffle(buffer_size=self._args.shuffle_size)
-		
-        # shard the dataset if it is not done already.
-        if (len(self._file_list) < self._args.comm_size):
-            self._dataset =  self._dataset.shard(num_shards=self._args.comm_size, index=self._args.my_rank)
-	
-        # Repeat before batching. The files are sharded whole, so a rank can hold
-        # fewer samples than one batch; batching first would leave that rank
-        # without a batch while the other ranks run their steps.
+
+        # Repeat before batching so short epochs still yield equal whole-step
+        # counts. take(total*epochs) bounds each rank to the aligned step count.
         self._dataset = self._dataset.repeat()
         self._dataset = self._dataset.batch(self.batch_size, drop_remainder=True)
         self._dataset = self._dataset.map(
                 lambda x: tf.py_function(func=self._parse_image, inp=[x], Tout=[tf.uint8]),
                 num_parallel_calls=self._args.computation_threads)
 
-        total = math.floor(len(self._file_list)/self._args.comm_size / self.batch_size * self._args.num_samples_per_file)
-        
         return self._dataset.take(total*self._args.epochs).prefetch(buffer_size=self._args.prefetch_size)
     
     @dlp.log
