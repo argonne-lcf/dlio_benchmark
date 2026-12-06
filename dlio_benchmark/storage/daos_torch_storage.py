@@ -54,8 +54,6 @@ class DaosTorchStorage(DataStorage):
 
         # Should initialize DAOS early in the parent process for the sake of atfork call in the module init
         if args.generate_data or args.generate_only:
-            self._dirs = []
-            self._files = []
             # setting transfer_chunk_size to zero forces Checkpoint interface to use sync write call
             # otherwise it would spawn a queue with several threads, which is overkill for writing sample files
             self._checkpoint = Checkpoint(pool=self.pool, cont=self.cont, transfer_chunk_size=0)
