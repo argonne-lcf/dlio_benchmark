@@ -479,6 +479,26 @@ class ConfigArguments:
             self.num_files_train = len(file_list_train)
             self.total_samples_train = self.num_samples_per_file * len(self.file_list_train)
             self.total_samples_eval = self.num_samples_per_file * len(self.file_list_eval)
+            # _train() expects the same number of steps per epoch on every rank:
+            # the ranks meet at a barrier in every step. If the samples do not
+            # divide evenly, one rank runs fewer steps and the others wait at
+            # the barrier forever (the PyTorch DataLoader, for one, drops a last
+            # partial batch). So the samples that do not fill a whole step on
+            # every rank are left out here, at the source, and it does not
+            # matter what a data loader does with a partial batch. The unit is
+            # samples, not files: a file can hold many samples.
+            samples_per_step_train = self.batch_size * self.comm_size
+            aligned_samples_train = (self.total_samples_train // samples_per_step_train) * samples_per_step_train
+            if self.total_samples_train != aligned_samples_train:
+                if self.my_rank == 0:
+                    self.logger.warning(f"Trimming number of training samples ({self.total_samples_train} -> {aligned_samples_train}) to have equal number of train steps for all ranks")
+                self.total_samples_train = aligned_samples_train
+            samples_per_step_eval = self.batch_size_eval * self.comm_size
+            aligned_samples_eval = (self.total_samples_eval // samples_per_step_eval) * samples_per_step_eval
+            if self.total_samples_eval != aligned_samples_eval:
+                if self.my_rank == 0:
+                    self.logger.warning(f"Trimming number of evaluation samples ({self.total_samples_eval} -> {aligned_samples_eval}) to have equal number of eval steps for all ranks")
+                self.total_samples_eval = aligned_samples_eval
             self.train_sample_index_sum = self.total_samples_train * (self.total_samples_train - 1) // 2
             self.eval_sample_index_sum = self.total_samples_eval * (self.total_samples_eval - 1) // 2
             self.required_samples = self.comm_size * self.batch_size
