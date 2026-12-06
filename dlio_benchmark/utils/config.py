@@ -87,7 +87,7 @@ class ConfigArguments:
     read_threads: int = 1
     dont_use_mmap: bool = False
     computation_threads: int = 1
-    iter_time: float = 1.0
+    iter_time: float = 0.0
     compute: bool = False
     computation_time: ClassVar[Dict[str, Any]] = {}
     preprocess_time: ClassVar[Dict[str, Any]] = {}
@@ -292,17 +292,26 @@ class ConfigArguments:
         if (self.do_profiling == True) and (self.profiler == Profiler('darshan')):
             if ('LD_PRELOAD' not in os.environ or os.environ["LD_PRELOAD"].find("libdarshan") == -1):
                 raise Exception("Please set darshan runtime library in LD_PRELOAD")
-        if self.format is FormatType.TFRECORD and (self.data_loader is DataLoaderType.PYTORCH):
+        if (self.format is FormatType.TFRECORD
+                and self.data_loader in (DataLoaderType.PYTORCH, DataLoaderType.LOAD_MEM)):
             raise Exception(f"{self.framework} support for tfrecord is not implemented for {self.data_loader}.")
+        if (self.data_loader is DataLoaderType.LOAD_MEM and self.do_train and self.epochs > 1
+                and self.seed_change_epoch
+                and (self.file_shuffle is not Shuffle.OFF or self.sample_shuffle is not Shuffle.OFF)):
+            raise ValueError(
+                "load_mem cannot honor epoch-dependent file or sample shuffling; "
+                "disable shuffling or train.seed_change_epoch, or use the pytorch loader."
+            )
         if (self.framework == FrameworkType.TENSORFLOW and self.data_loader == DataLoaderType.PYTORCH) or (
                 self.framework == FrameworkType.PYTORCH and self.data_loader == DataLoaderType.TENSORFLOW):
             raise Exception("Imcompatible between framework and data_loader setup.")
-        if len(self.file_list_train) != self.num_files_train:
-            raise Exception(
-                f"Expected {self.num_files_train} training files but {len(self.file_list_train)} found. Ensure data was generated correctly.")
-        if len(self.file_list_eval) != self.num_files_eval:
-            raise Exception(
-                f"Expected {self.num_files_eval} evaluation files but {len(self.file_list_eval)} found. Ensure data was generated correctly.")
+        if self.data_loader is not DataLoaderType.SYNTHETIC:
+            if len(self.file_list_train) != self.num_files_train:
+                raise Exception(
+                    f"Expected {self.num_files_train} training files but {len(self.file_list_train)} found. Ensure data was generated correctly.")
+            if len(self.file_list_eval) != self.num_files_eval:
+                raise Exception(
+                    f"Expected {self.num_files_eval} evaluation files but {len(self.file_list_eval)} found. Ensure data was generated correctly.")
         if self.data_loader_classname is not None and self.data_loader_sampler is None:
             raise Exception(
                 f"For custom data loaders workload.reader.data_loader_sampler needs to be defined as iter or index.")
@@ -330,7 +339,16 @@ class ConfigArguments:
             elif self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism < self.comm_size:
                 raise Exception(f"Comm size: {self.comm_size} is larger than 3D parallelism size: {self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism}")
 
-        if self.do_train and self.model in (Model.DEFAULT, Model.SLEEP) and not self.computation_time:
+        if (self.do_train and self.compute and self.comm_size > 1
+                and self.model not in (Model.DEFAULT, Model.SLEEP)):
+            raise ValueError(
+                "Native compute with multiple MPI ranks is not supported because "
+                "parameter and gradient synchronization are not implemented. "
+                "Run with one rank or set workload.train.compute=false."
+            )
+
+        if (self.do_train and self.compute and self.model in (Model.DEFAULT, Model.SLEEP)
+                and not self.computation_time):
             raise Exception(f"workload.model.name is not set and workload.train.computation_time is not set. Please set one of them.")
 
         if self.do_checkpoint and self.compute and self.model not in (Model.DEFAULT, Model.SLEEP):
@@ -493,10 +511,11 @@ class ConfigArguments:
                 self.resized_image = np.random.randint(255, size=(self.max_dimension, self.max_dimension), dtype=np.uint8)
             self.file_list_train = file_list_train
             self.file_list_eval = file_list_eval
-            self.num_files_eval = len(file_list_eval)
-            self.num_files_train = len(file_list_train)
-            self.total_samples_train = self.num_samples_per_file * len(self.file_list_train)
-            self.total_samples_eval = self.num_samples_per_file * len(self.file_list_eval)
+            if self.data_loader is not DataLoaderType.SYNTHETIC:
+                self.num_files_eval = len(file_list_eval)
+                self.num_files_train = len(file_list_train)
+            self.total_samples_train = self.num_samples_per_file * self.num_files_train
+            self.total_samples_eval = self.num_samples_per_file * self.num_files_eval
             # _train() expects the same number of steps per epoch on every rank:
             # the ranks meet at a barrier in every step. If the samples do not
             # divide evenly, one rank runs fewer steps and the others wait at
@@ -679,23 +698,39 @@ class ConfigArguments:
         # reads its own block of the shuffled list. The PyTorch loader builds
         # its readers before the first epoch and keeps the file order of that
         # epoch.
-        if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
-            if self.file_shuffle is not Shuffle.OFF:
-                if self.seed_change_epoch:
-                    np.random.seed(self.seed + epoch_number)
-                else:
-                    np.random.seed(self.seed)
-                np.random.shuffle(self.file_list_train) 
-                np.random.shuffle(self.file_list_eval)
-        if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
-            self.train_file_map, local_train_sample_sum = self.build_sample_map_iter(self.file_list_train, self.total_samples_train,
-                                                             epoch_number)
-            self.val_file_map, local_eval_sample_sum = self.build_sample_map_iter(self.file_list_eval, self.total_samples_eval, epoch_number)
-        elif self.data_loader_sampler == DataLoaderSampler.INDEX:
-            self.train_global_index_map, local_train_sample_sum = self.get_global_map_index(self.file_list_train, self.total_samples_train,
-                                                             epoch_number)
-            self.val_global_index_map, local_eval_sample_sum = self.get_global_map_index(self.file_list_eval, self.total_samples_eval,
-                                                             epoch_number)
+        if self.data_loader == DataLoaderType.SYNTHETIC:
+            def rank_sample_sum(total_samples):
+                samples_per_proc = int(math.ceil(total_samples / self.comm_size))
+                start = self.my_rank * samples_per_proc
+                end = min((self.my_rank + 1) * samples_per_proc - 1, total_samples - 1)
+                if start > end:
+                    return 0
+                return (start + end) * (end - start + 1) // 2
+
+            local_train_sample_sum = rank_sample_sum(self.total_samples_train)
+            local_eval_sample_sum = rank_sample_sum(self.total_samples_eval)
+        else:
+            if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
+                # load_mem caches the first epoch; do not reshuffle the already
+                # permuted list on later epochs when the seed is fixed.
+                cached_fixed_order = (self.data_loader is DataLoaderType.LOAD_MEM
+                                      and epoch_number > 1 and not self.seed_change_epoch)
+                if self.file_shuffle is not Shuffle.OFF and not cached_fixed_order:
+                    if self.seed_change_epoch:
+                        np.random.seed(self.seed + epoch_number)
+                    else:
+                        np.random.seed(self.seed)
+                    np.random.shuffle(self.file_list_train)
+                    np.random.shuffle(self.file_list_eval)
+            if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
+                self.train_file_map, local_train_sample_sum = self.build_sample_map_iter(self.file_list_train, self.total_samples_train,
+                                                                 epoch_number)
+                self.val_file_map, local_eval_sample_sum = self.build_sample_map_iter(self.file_list_eval, self.total_samples_eval, epoch_number)
+            elif self.data_loader_sampler == DataLoaderSampler.INDEX:
+                self.train_global_index_map, local_train_sample_sum = self.get_global_map_index(self.file_list_train, self.total_samples_train,
+                                                                 epoch_number)
+                self.val_global_index_map, local_eval_sample_sum = self.get_global_map_index(self.file_list_eval, self.total_samples_eval,
+                                                                 epoch_number)
         global_train_sample_sum = DLIOMPI.get_instance().reduce(local_train_sample_sum)
         global_eval_sample_sum = DLIOMPI.get_instance().reduce(local_eval_sample_sum)        
         if self.my_rank == 0:

@@ -14,9 +14,10 @@ from dlio_benchmark.data_loader.load_mem_data_loader import LoadMemDataLoader
 def loader(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     loader = LoadMemDataLoader.__new__(LoadMemDataLoader)
-    loader._args = SimpleNamespace(my_rank=0, iter_time=0)
+    loader._args = SimpleNamespace(my_rank=0, iter_time=0, pin_memory=False)
     loader.logger = logging.getLogger("DLIO")
     loader._preloaded_batches = []
+    loader.epoch_number = 1
     loader._torch_loader = Mock()
     return loader
 
@@ -55,3 +56,54 @@ def test_next_yields_batches_without_warning(loader, caplog, already_preloaded):
     else:
         loader._torch_loader.read.assert_called_once_with()
         loader._torch_loader.next.assert_called_once_with()
+
+
+def test_next_includes_serving_delay_inside_fetch_events(loader, monkeypatch):
+    from dlio_benchmark.data_loader import load_mem_data_loader as module
+
+    batches = [torch.zeros((2, 3)), torch.ones((2, 3))]
+    loader._preloaded_batches = batches
+    loader._args.iter_time = 0.125
+    events = []
+
+    def tracked_iter(iterable):
+        events.append("fetch.enter")
+        for batch in iterable:
+            events.append("fetch.batch")
+            yield batch
+        events.append("fetch.exit")
+
+    monkeypatch.setattr(module.dft_ai.dataloader.fetch, "iter", tracked_iter)
+    monkeypatch.setattr(module.time, "sleep", lambda value: events.append(("sleep", value)))
+    monkeypatch.setattr(module.dft_ai, "update", lambda **kwargs: events.append(("ai", kwargs)))
+    monkeypatch.setattr(module.dlp, "update", lambda **kwargs: events.append(("dlp", kwargs)))
+
+    assert list(loader.next()) == batches
+    assert events == [
+        "fetch.enter",
+        ("sleep", 0.125), "fetch.batch",
+        ("dlp", {"step": 1}), ("ai", {"step": 1}),
+        ("sleep", 0.125), "fetch.batch",
+        ("dlp", {"step": 2}), ("ai", {"step": 2}),
+        "fetch.exit",
+        ("dlp", {"epoch": 2}), ("ai", {"epoch": 2}),
+    ]
+
+
+@pytest.mark.parametrize("pin_memory", [False, True])
+def test_read_respects_configured_pin_memory(loader, monkeypatch, pin_memory):
+    batches = [torch.zeros((2, 3)), torch.ones((2, 3))]
+    loader._args.pin_memory = pin_memory
+    loader._torch_loader.next.return_value = iter(batches)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda tensor: False)
+    pin_calls = []
+    monkeypatch.setattr(
+        torch.Tensor, "pin_memory",
+        lambda tensor: pin_calls.append(tensor) or tensor,
+    )
+
+    assert list(loader.next()) == batches
+
+    assert len(pin_calls) == (len(batches) if pin_memory else 0)
+    assert all(actual is expected for actual, expected in zip(loader._preloaded_batches, batches))

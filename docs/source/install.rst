@@ -8,21 +8,15 @@ The installation of DLIO follows the standard python package installation as fol
     cd dlio_benchmark/
     pip install .
 
-The base install includes ``pydftracer[dynamo]``, which depends on PyTorch. To use a CPU-only PyTorch wheel, install it first:
+The hardware extras select PyTorch 2.5.1, torchvision 0.20.1, and torchaudio 2.5.1 directly from the official PyTorch wheel URLs. They support Linux x86_64 with CPython 3.9–3.12; use one hardware extra per environment. The ``cuda`` extra also installs NVIDIA DALI.
 
 .. code-block:: bash
 
-    python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-    python -m pip install .
+    python -m pip install '.[cpu]'   # CPU-only PyTorch
+    python -m pip install '.[cuda]'  # NVIDIA: CUDA 12.4, includes DALI
+    python -m pip install '.[rocm]'  # AMD: ROCm 6.2
 
-For CUDA support, choose the wheel index compatible with your Python version and driver from the `PyTorch installer <https://pytorch.org/get-started/locally/>`_. For example, with a supported CUDA 12.4 environment:
-
-.. code-block:: bash
-
-    python -m pip install torch --index-url https://download.pytorch.org/whl/cu124
-    python -m pip install '.[cuda]'
-
-The ``cuda`` extra installs NVIDIA DALI as well. The extra cannot choose a PyTorch wheel index, so install the CUDA PyTorch wheel first. Plain ``pip install .`` and ``pip install -r requirements.txt`` do not explicitly request DALI or select a CUDA wheel index. Because ``pydftracer[dynamo]`` depends on PyTorch, preinstall the CPU wheel as shown above when transitive CUDA packages must be excluded.
+Your GPU and driver must support the selected CUDA or ROCm version. Plain ``pip install .`` and ``pip install -r requirements.txt`` retain the original unpinned PyTorch dependencies and do not explicitly request DALI.
 
 To install with AIStore support:
 

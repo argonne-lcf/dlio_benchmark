@@ -58,15 +58,14 @@ class TorchFramework(Framework):
         self._training_model = None
         self._model = None
 
-        mpi = DLIOMPI.get_instance()
-        self.gpu_id = mpi.local_rank()
-        if torch.cuda.is_available():
-            torch.cuda.set_device(self.gpu_id)
-            self.device = torch.device("cuda", self.gpu_id)
-        else:
-            self.device = torch.device("cpu")
+        self.device = torch.device("cpu")
+        self.gpu_id = None
 
         if model not in (Model.SLEEP, Model.DEFAULT):
+            if torch.cuda.is_available():
+                self.gpu_id = DLIOMPI.get_instance().local_rank()
+                torch.cuda.set_device(self.gpu_id)
+                self.device = torch.device("cuda", self.gpu_id)
             self.native_model = ModelFactory.create_model(FrameworkType.PYTORCH, model)
             self.native_model.to(self.device)
             self._training_model = self.native_model
@@ -110,6 +109,11 @@ class TorchFramework(Framework):
             TorchFramework.__instance = TorchFramework(
                 profiling, model
             )
+        elif not Framework._models_match(TorchFramework.__instance.model_type, model):
+            raise ValueError(
+                f"TorchFramework is already initialized with {TorchFramework.__instance.model_type}; "
+                f"cannot reuse it with {model}."
+            )
         return TorchFramework.__instance
 
     @dlp.log
@@ -131,6 +135,10 @@ class TorchFramework(Framework):
             f"computation_time {computation_time}"
         )
         return self.model(epoch_number, batch, computation_time)
+
+    @dft_ai.compute
+    def evaluate(self, batch, epoch_number, step, computation_time):
+        return self.evaluate_model(epoch_number, batch, computation_time)
 
     @classmethod
     def _as_tensor(cls, value):
@@ -188,6 +196,17 @@ class TorchFramework(Framework):
                 int(backward_started),
                 int(backward_ended - backward_started),
             )
+        return prediction, loss
+
+    def _eval_step(self, inputs, target):
+        was_training = self._model.training
+        self._model.eval()
+        try:
+            with torch.no_grad():
+                prediction = self._model(inputs)
+                loss = self._loss_function(prediction, target)
+        finally:
+            self._model.train(was_training)
         return prediction, loss
 
     def finalize(self):

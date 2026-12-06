@@ -19,7 +19,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Optional, Tuple
 
 from dlio_benchmark.common.constants import MODULE_AI_FRAMEWORK
-from dlio_benchmark.common.enumerations import DatasetType
+from dlio_benchmark.common.enumerations import DatasetType, Model
 from dlio_benchmark.data_loader.data_loader_factory import DataLoaderFactory
 from dlio_benchmark.storage.storage_factory import StorageFactory
 from dlio_benchmark.utils.config import ConfigArguments
@@ -39,6 +39,13 @@ class DummyTraceObject(object):
 
 
 class Framework(ABC):
+    @staticmethod
+    def _models_match(existing, requested):
+        if existing == requested:
+            return True
+        simulated_models = (Model.DEFAULT, Model.SLEEP)
+        return existing in simulated_models and requested in simulated_models
+
     def __init__(self):
         self.args = ConfigArguments.get_instance()
         self.output_folder = self.args.output_folder
@@ -142,8 +149,27 @@ class Framework(ABC):
         """Run the backend's forward pass, loss, and optimizer update."""
         raise NotImplementedError
 
+    def evaluate_model(self, epoch, batch, computation_time):
+        if self._model is None or batch is None:
+            sleep(computation_time)
+            return None
+        return self._evaluate_batch(batch)
+
+    def _evaluate_batch(self, batch):
+        inputs, target = self._prepare_batch(batch)
+        return self._eval_step(inputs, target)
+
+    @abstractmethod
+    def _eval_step(self, inputs, target):
+        """Run a forward/loss-only evaluation without changing model state."""
+        raise NotImplementedError
+
     @abstractmethod
     def compute(self, batch, epoch_number, step, computation_time):
+        pass
+
+    @abstractmethod
+    def evaluate(self, batch, epoch_number, step, computation_time):
         pass
 
     @dlp.log

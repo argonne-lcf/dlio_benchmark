@@ -20,7 +20,7 @@ import time
 import torch
 
 from dlio_benchmark.common.constants import MODULE_DATA_LOADER
-from dlio_benchmark.common.enumerations import DataLoaderType
+from dlio_benchmark.common.enumerations import DataLoaderType, Model
 from dlio_benchmark.data_loader.base_data_loader import BaseDataLoader
 from dlio_benchmark.utils.utility import utcnow, Profile, dft_ai
 
@@ -49,10 +49,15 @@ class SyntheticDataLoader(BaseDataLoader):
         # Use resized_image.shape directly so this works for any dimensionality.
         self.zero_batch = torch.zeros(
             (self.batch_size, *shape),
-            dtype=torch.uint8,
+            dtype=torch.as_tensor(self._args.resized_image).dtype,
         )
-        if torch.cuda.is_available():
+        self.zero_target = None
+        if self._args.compute and self._args.model not in (Model.DEFAULT, Model.SLEEP):
+            self.zero_target = torch.zeros(self.batch_size, dtype=torch.int64)
+        if self._args.pin_memory and torch.cuda.is_available():
             self.zero_batch = self.zero_batch.pin_memory()
+            if self.zero_target is not None:
+                self.zero_target = self.zero_target.pin_memory()
 
     @dlp.log
     def read(self, init=False):
@@ -60,6 +65,8 @@ class SyntheticDataLoader(BaseDataLoader):
 
     @dft_ai.data.item
     def getitem(self):
+        if self.zero_target is not None:
+            return self.zero_batch, self.zero_target
         return self.zero_batch
 
     @dlp.log
@@ -73,11 +80,12 @@ class SyntheticDataLoader(BaseDataLoader):
         step = 1
         dft_ai.dataloader.fetch.start()
         while step <= self.num_batches:
+            time.sleep(self._args.iter_time)
+            batch = self.getitem()
             dft_ai.dataloader.fetch.stop()
             dft_ai.update(step=step)
             step += 1
-            time.sleep(self._args.iter_time)
-            yield self.getitem()
+            yield batch
             dft_ai.dataloader.fetch.start()
 
         self.epoch_number += 1

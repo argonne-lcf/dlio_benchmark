@@ -105,6 +105,11 @@ class TFFramework(Framework):
             TFFramework.__instance = TFFramework(
                 profiling, model
             )
+        elif not Framework._models_match(TFFramework.__instance.model_type, model):
+            raise ValueError(
+                f"TFFramework is already initialized with {TFFramework.__instance.model_type}; "
+                f"cannot reuse it with {model}."
+            )
         return TFFramework.__instance
 
     @dlp.log
@@ -125,6 +130,10 @@ class TFFramework(Framework):
     @dft_ai.compute
     def compute(self, batch, epoch_number, step, computation_time):
         return self.model(epoch_number, batch, computation_time)
+
+    @dft_ai.compute
+    def evaluate(self, batch, epoch_number, step, computation_time):
+        return self.evaluate_model(epoch_number, batch, computation_time)
 
     @classmethod
     def _as_tensor(cls, value):
@@ -165,6 +174,11 @@ class TFFramework(Framework):
             self.args.logger.warning(
                 "No TensorFlow gradients were produced; optimizer step skipped"
             )
+        return prediction, loss
+
+    def _eval_step(self, inputs, target):
+        prediction = self._model(inputs, training=False)
+        loss = self._loss_function(target, prediction)
         return prediction, loss
 
     def finalize(self):

@@ -177,6 +177,9 @@ class DLIOBenchmark(object):
         num_subfolders = 0
         if self.args.do_train:
             for dataset_type in [DatasetType.TRAIN, DatasetType.VALID]:
+                if self.args.data_loader == DataLoaderType.SYNTHETIC:
+                    # Synthetic batches have logical file counts but no files to discover.
+                    break
                 if dataset_type == DatasetType.TRAIN:
                     num_subfolders = self.num_subfolders_train
                 else:
@@ -211,7 +214,8 @@ class DLIOBenchmark(object):
                     and self.args.data_loader != DataLoaderType.SYNTHETIC):
                 raise Exception(
                     "Not enough training dataset is found; Please run the code with ++workload.workflow.generate_data=True")
-            if self.do_eval and self.num_files_eval > len(file_list_eval):
+            if (self.do_eval and self.num_files_eval > len(file_list_eval)
+                    and self.args.data_loader != DataLoaderType.SYNTHETIC):
                 raise Exception(
                     "Not enough evaluation dataset is found; Please run the code with ++workload.workflow.generate_data=True")
             if (self.num_files_train < len(file_list_train)):
@@ -250,7 +254,7 @@ class DLIOBenchmark(object):
             self.stats.eval_batch_loaded(epoch, step)
             eval_time = self.eval_time
             self.stats.start_compute()
-            self.framework.compute(batch, epoch, step, eval_time)
+            self.framework.evaluate(batch, epoch, step, eval_time)
             self.stats.eval_batch_processed(epoch, step)
             step += 1
             self.stats.start_loading()

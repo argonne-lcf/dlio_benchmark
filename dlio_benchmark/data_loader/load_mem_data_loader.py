@@ -23,7 +23,7 @@ from dlio_benchmark.common.constants import MODULE_DATA_LOADER
 from dlio_benchmark.common.enumerations import DataLoaderType
 from dlio_benchmark.data_loader.base_data_loader import BaseDataLoader
 from dlio_benchmark.data_loader.torch_data_loader import TorchDataLoader
-from dlio_benchmark.utils.utility import Profile
+from dlio_benchmark.utils.utility import Profile, dft_ai
 
 dlp = Profile(MODULE_DATA_LOADER)
 class LoadMemDataLoader(BaseDataLoader):
@@ -54,18 +54,19 @@ class LoadMemDataLoader(BaseDataLoader):
         self._torch_loader.read()
 
         self.logger.info("Preloading data")
+        pin_memory = self._args.pin_memory and torch.cuda.is_available()
         batch_num = 0
         for batch in self._torch_loader.next():
             # Pin the batch for faster H2D transfer, but do NOT reshape.
             # The batch shape must stay identical to what the pytorch
             # DataLoader yields so that all three loader modes feed the
             # same tensor shape into the model's validate_data.
-            if torch.cuda.is_available() and isinstance(batch, torch.Tensor) and not batch.is_pinned():
+            if pin_memory and isinstance(batch, torch.Tensor) and not batch.is_pinned():
                 batch = batch.pin_memory()
             elif isinstance(batch, (tuple, list)):
                 pinned = []
                 for t in batch:
-                    if torch.cuda.is_available() and isinstance(t, torch.Tensor) and not t.is_pinned():
+                    if pin_memory and isinstance(t, torch.Tensor) and not t.is_pinned():
                         t = t.pin_memory()
                     pinned.append(t)
                 batch = type(batch)(pinned)
@@ -87,11 +88,19 @@ class LoadMemDataLoader(BaseDataLoader):
             self.logger.warning("No preloaded batches are available for iteration.")
             return
 
-        # Yield from preloaded batches
+        # Match TorchDataLoader.next(): the serving delay is part of fetch time.
         step = 1
-        for batch in dlp.iter(self._preloaded_batches):
+        for batch in dft_ai.dataloader.fetch.iter(self._serve()):
             dlp.update(step=step)
+            dft_ai.update(step=step)
             step += 1
+            yield batch
+        self.epoch_number += 1
+        dlp.update(epoch=self.epoch_number)
+        dft_ai.update(epoch=self.epoch_number)
+
+    def _serve(self):
+        for batch in self._preloaded_batches:
             time.sleep(self._args.iter_time)
             yield batch
 
