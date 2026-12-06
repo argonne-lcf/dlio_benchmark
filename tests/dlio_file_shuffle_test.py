@@ -101,6 +101,7 @@ def _all_ranks(mpi, names):
 
 @pytest.mark.parametrize("value, expected", [("off", Shuffle.OFF),  # YAML reads a bare off as False
                                              ("'off'", Shuffle.OFF),
+                                             ("on", Shuffle.SEED),  # YAML reads a bare on as True
                                              ("seed", Shuffle.SEED),
                                              ("random", Shuffle.RANDOM)])
 def test_file_shuffle_config_value(value, expected):

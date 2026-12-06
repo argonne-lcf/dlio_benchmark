@@ -1007,9 +1007,12 @@ def LoadConfig(args, config):
         if 'prefetch_size' in reader:
             args.prefetch_size = reader['prefetch_size']
         if 'file_shuffle' in reader:
-            # a bare `off` in YAML is read as False
+            # bare `off` and `on` in YAML are read as booleans
             file_shuffle = reader['file_shuffle']
-            args.file_shuffle = Shuffle.OFF if file_shuffle is False else Shuffle(file_shuffle)
+            if isinstance(file_shuffle, bool):
+                args.file_shuffle = Shuffle.SEED if file_shuffle else Shuffle.OFF
+            else:
+                args.file_shuffle = Shuffle(file_shuffle)
         if 'file_access' in reader:
             args.file_access = FileAccess(reader['file_access'])
         if 'shuffle_size' in reader:
