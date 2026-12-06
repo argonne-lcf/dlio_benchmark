@@ -99,6 +99,10 @@ jobs:
         run: |
           source ${VENV_PATH}/bin/activate
           pytest tests/dlio_reader_padding_test.py -v
+      - name: test_file_shuffle
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_file_shuffle_test.py -v
       - name: test_checkpoint_epoch
         run: |
           source ${VENV_PATH}/bin/activate
