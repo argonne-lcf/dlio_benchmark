@@ -19,6 +19,8 @@ jobs:
     env:
       CC: gcc-${{ matrix.gcc }}
       CXX: g++-${{ matrix.gcc }}
+      DAOS_CONT: "dlio-cont"
+      DAOS_POOL: "dlio-pool"
       DFTRACER_BUILD_TYPE: "Debug"
       DFTRACER_ENABLE: 1
       DFTRACER_LOG_LEVEL: "INFO"
@@ -381,3 +383,23 @@ jobs:
           mpirun -np 1 pytest -k test_aistore_multi_threads[pytorch-0] -v
           mpirun -np 1 pytest -k test_aistore_multi_threads[pytorch-1] -v
           mpirun -np 1 pytest -k test_aistore_multi_threads[pytorch-2] -v
+      # DAOS tests run inside an ephemeral single-node DAOS server container (tests/daos),
+      # independent of the host python, so run once per matrix
+      - name: start_daos
+        if: matrix.python == '3.11' && matrix.venv == 'via-setup'
+        run: |
+          docker build -t dlio-daos tests/daos
+          docker run -d --name dlio-daos --cap-add SYS_PTRACE --tmpfs /mnt/daos:size=4g -v $PWD:/src dlio-daos
+          docker exec dlio-daos timeout 120 sh -c 'until dmg -i system query 2>/dev/null | grep -q Joined; do sleep 1; done'
+          docker exec dlio-daos dmg -i pool create --size=3G $DAOS_POOL
+          docker exec dlio-daos daos container create $DAOS_POOL $DAOS_CONT --type=POSIX
+      - name: test_daos
+        if: matrix.python == '3.11' && matrix.venv == 'via-setup'
+        timeout-minutes: 10
+        run: docker exec -e DAOS_POOL -e DAOS_CONT dlio-daos pytest tests/dlio_daos_benchmark_test.py -v
+      - name: daos_logs
+        if: failure() && matrix.python == '3.11' && matrix.venv == 'via-setup'
+        run: docker logs dlio-daos
+      - name: stop_daos
+        if: always() && matrix.python == '3.11' && matrix.venv == 'via-setup'
+        run: docker rm -f dlio-daos
