@@ -1,0 +1,5 @@
+name: daos_server
+hostlist: ['localhost']
+port: 10001
+transport_config:
+  allow_insecure: true
