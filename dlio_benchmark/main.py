@@ -270,11 +270,17 @@ class DLIOBenchmark(object):
         # "0 checkpoints available" and an otherwise-valid read is aborted. The
         # read loop reconstructs checkpoint names deterministically, so the
         # listing is only needed for the count.
+        listing_result = None
         if self.comm.rank == 0:
-            num_checkpoints_exists = len(self.storage.walk_node(self.args.checkpoint_folder))
-        else:
-            num_checkpoints_exists = None
-        num_checkpoints_exists = self.comm.bcast(num_checkpoints_exists, root=0)
+            try:
+                listing_result = (len(self.storage.walk_node(self.args.checkpoint_folder)), None)
+            except Exception as exc:
+                # Broadcast serializable error text so every rank can leave the
+                # collective before raising, including for non-pickleable errors.
+                listing_result = (None, f"{type(exc).__name__}: {exc}")
+        num_checkpoints_exists, listing_error = self.comm.bcast(listing_result, root=0)
+        if listing_error is not None:
+            raise RuntimeError(f"Checkpoint listing failed on rank 0: {listing_error}")
         if num_checkpoints_exists < self.args.num_checkpoints_read:
             raise Exception(f"Number of checkpoints to be read: {self.args.num_checkpoints_read} is more than the number of checkpoints available: {num_checkpoints_exists}")
         if self.args.num_checkpoints_read > 0:
