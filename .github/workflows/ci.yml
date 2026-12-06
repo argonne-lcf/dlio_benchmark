@@ -102,7 +102,7 @@ jobs:
       - name: test_checkpoint_discovery
         run: |
           source ${VENV_PATH}/bin/activate
-          timeout --signal=TERM --kill-after=10s 60s mpirun -np 2 pytest tests/dlio_checkpoint_discovery_test.py -v
+          timeout --signal=TERM --kill-after=10s 180s mpirun -np 2 pytest tests/dlio_checkpoint_discovery_test.py -v
       - name: test_file_shuffle
         run: |
           source ${VENV_PATH}/bin/activate

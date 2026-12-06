@@ -28,6 +28,7 @@ pytestmark = pytest.mark.skipif(comm.size < 2, reason="requires two MPI ranks")
 
 
 def make_benchmark(storage, num_checkpoints_read=0):
+    # Bypass full benchmark setup; keep these attributes in sync with _checkpoint.
     benchmark = DLIOBenchmark.__new__(DLIOBenchmark)
     benchmark.args = SimpleNamespace(
         checkpoint_folder="checkpoints",
@@ -49,21 +50,33 @@ def checkpoint_outcome(benchmark):
     return None, None, None
 
 
+def test_checkpoint_discovery_skips_listing_without_reads():
+    storage = Mock()
+    benchmark = make_benchmark(storage)
+
+    outcome = checkpoint_outcome(benchmark)
+    results = comm.allgather((storage.walk_node.call_count, outcome))
+
+    assert results == [(0, (None, None, None))] * comm.size
+
+
 def test_checkpoint_discovery_lists_only_on_rank_zero():
     storage = Mock()
     storage.walk_node.return_value = ["checkpoint-0", "checkpoint-1"]
-    benchmark = make_benchmark(storage)
+    benchmark = make_benchmark(storage, num_checkpoints_read=1)
+    benchmark._checkpoint_read = Mock()
 
     outcome = checkpoint_outcome(benchmark)
     results = comm.allgather((
         storage.walk_node.call_count,
         benchmark.stats.start_epoch.call_count,
         benchmark.stats.end_epoch.call_count,
+        benchmark._checkpoint_read.call_count,
         outcome,
     ))
 
     no_error = (None, None, None)
-    expected = [(1, 1, 1, no_error)] + [(0, 1, 1, no_error)] * (comm.size - 1)
+    expected = [(1, 1, 1, 1, no_error)] + [(0, 1, 1, 1, no_error)] * (comm.size - 1)
     assert results == expected
 
 
@@ -84,7 +97,7 @@ def test_checkpoint_discovery_propagates_rank_zero_listing_error():
     storage = Mock()
     if comm.rank == 0:
         storage.walk_node.side_effect = OSError("injected listing failure")
-    benchmark = make_benchmark(storage)
+    benchmark = make_benchmark(storage, num_checkpoints_read=1)
 
     outcome = checkpoint_outcome(benchmark)
     results = comm.allgather((storage.walk_node.call_count, outcome))
