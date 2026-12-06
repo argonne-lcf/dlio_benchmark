@@ -54,11 +54,17 @@ def test_checkpoint_discovery_lists_only_on_rank_zero():
     storage.walk_node.return_value = ["checkpoint-0", "checkpoint-1"]
     benchmark = make_benchmark(storage)
 
-    benchmark._checkpoint()
+    outcome = checkpoint_outcome(benchmark)
+    results = comm.allgather((
+        storage.walk_node.call_count,
+        benchmark.stats.start_epoch.call_count,
+        benchmark.stats.end_epoch.call_count,
+        outcome,
+    ))
 
-    assert storage.walk_node.call_count == int(comm.rank == 0)
-    benchmark.stats.start_epoch.assert_called_once_with()
-    benchmark.stats.end_epoch.assert_called_once_with()
+    no_error = (None, None, None)
+    expected = [(1, 1, 1, no_error)] + [(0, 1, 1, no_error)] * (comm.size - 1)
+    assert results == expected
 
 
 def test_checkpoint_discovery_broadcasts_checkpoint_count():
@@ -68,11 +74,10 @@ def test_checkpoint_discovery_broadcasts_checkpoint_count():
 
     expected = "Number of checkpoints to be read: 3 is more than the number of checkpoints available: 2"
     outcome = checkpoint_outcome(benchmark)
-    results = comm.gather((storage.walk_node.call_count, outcome), root=0)
+    results = comm.allgather((storage.walk_node.call_count, outcome))
 
-    if comm.rank == 0:
-        expected_outcome = ("Exception", expected, None)
-        assert results == [(1, expected_outcome)] + [(0, expected_outcome)] * (comm.size - 1)
+    expected_outcome = ("Exception", expected, None)
+    assert results == [(1, expected_outcome)] + [(0, expected_outcome)] * (comm.size - 1)
 
 
 def test_checkpoint_discovery_propagates_rank_zero_listing_error():
@@ -82,10 +87,9 @@ def test_checkpoint_discovery_propagates_rank_zero_listing_error():
     benchmark = make_benchmark(storage)
 
     outcome = checkpoint_outcome(benchmark)
-    results = comm.gather((storage.walk_node.call_count, outcome), root=0)
+    results = comm.allgather((storage.walk_node.call_count, outcome))
 
-    if comm.rank == 0:
-        message = "Checkpoint listing failed on rank 0: OSError: injected listing failure"
-        root_outcome = ("RuntimeError", message, "OSError")
-        peer_outcome = ("RuntimeError", message, None)
-        assert results == [(1, root_outcome)] + [(0, peer_outcome)] * (comm.size - 1)
+    message = "Checkpoint listing failed on rank 0: OSError: injected listing failure"
+    root_outcome = ("RuntimeError", message, "OSError")
+    peer_outcome = ("RuntimeError", message, None)
+    assert results == [(1, root_outcome)] + [(0, peer_outcome)] * (comm.size - 1)
