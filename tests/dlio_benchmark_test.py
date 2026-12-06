@@ -656,12 +656,14 @@ def test_uneven_samples_multi_sample_files(fmt, framework, dataloader, num_files
     finalize()
 
 
-@pytest.mark.parametrize("num_files, expected_ids", [
-    (5, list(range(15))),
-    (6, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 16]),
+@pytest.mark.timeout(TEST_TIMEOUT_SECONDS, method="thread")
+@pytest.mark.parametrize("num_files, expected_rank_ids, expected_ids", [
+    (5, [[0, 1, 2, 9, 12], [3, 4, 5, 10, 13], [6, 7, 8, 11, 14]], list(range(15))),
+    (6, [[0, 1, 2, 9, 10], [3, 4, 5, 12, 13], [6, 7, 8, 15, 16]],
+     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 16]),
 ])
-def test_tfrecord_shards_preserve_record_ids(tmp_path, num_files, expected_ids) -> None:
-    """Uneven file shards must not repeat records to manufacture whole batches."""
+def test_tfrecord_shards_preserve_record_ids(tmp_path, num_files, expected_rank_ids, expected_ids) -> None:
+    """Hybrid sharding must preserve record IDs and read only the remainder collectively."""
     import tensorflow as tf
     from types import SimpleNamespace
     from dlio_benchmark.common.enumerations import Shuffle
@@ -691,6 +693,8 @@ def test_tfrecord_shards_preserve_record_ids(tmp_path, num_files, expected_ids) 
 
     observed_ids = []
     for rank in range(comm_size):
+        # Bypass the benchmark harness deliberately: supply exactly the
+        # attributes whose contract this TFReader.next() unit test exercises.
         reader = TFReader.__new__(TFReader)
         reader._file_list = file_list
         reader.batch_size = 5
@@ -712,7 +716,7 @@ def test_tfrecord_shards_preserve_record_ids(tmp_path, num_files, expected_ids) 
         assert len(batches) == 1
         assert len(batches[0]) == 1
         record_ids = batches[0][0].numpy().tolist()
-        assert len(record_ids) == reader.batch_size
+        assert record_ids == expected_rank_ids[rank]
         observed_ids.extend(record_ids)
 
     assert sorted(observed_ids) == expected_ids

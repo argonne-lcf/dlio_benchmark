@@ -89,26 +89,30 @@ class TFReader(FormatReader):
             return []
 
         total = math.floor(len(self._file_list)/self._args.comm_size / self.batch_size * self._args.num_samples_per_file)
-        min_file_shard_samples = (len(self._file_list) // self._args.comm_size) * self._args.num_samples_per_file
-        shard_files = (len(self._file_list) >= self._args.comm_size and
-                       min_file_shard_samples >= total * self.batch_size)
+        num_shared_files = (len(self._file_list) // self._args.comm_size) * self._args.comm_size
 
-        filenames = tf.data.Dataset.list_files(self._file_list, shuffle=False)
-        # Preserve file-local reads only when every file shard can supply all
-        # first-epoch batches without entering the repeated traversal.
-        if shard_files:
+        # Keep the evenly divisible prefix file-local on each rank.
+        self._dataset = None
+        if num_shared_files > 0:
+            filenames = tf.data.Dataset.list_files(self._file_list[:num_shared_files], shuffle=False)
             filenames = filenames.shard(num_shards=self._args.comm_size, index=self._args.my_rank)
             self.logger.debug(f"{utcnow()} shard {filenames} files index {self._args.my_rank} number {self._args.comm_size}")
+            self._dataset = tf.data.TFRecordDataset(filenames=filenames, buffer_size=self._args.transfer_size,
+                                                    num_parallel_reads=self._args.read_threads)
 
-        self._dataset = tf.data.TFRecordDataset(filenames=filenames, buffer_size=self._args.transfer_size,
+        # Record-shard only the remainder before shuffling or repeating. This
+        # avoids repeating records on short file shards without making every
+        # rank read the full dataset. Record membership stays independent of
+        # per-rank shuffles, and only remainder files can be read by all ranks.
+        remainder_files = self._file_list[num_shared_files:]
+        if remainder_files:
+            remainder = tf.data.TFRecordDataset(filenames=remainder_files, buffer_size=self._args.transfer_size,
                                                 num_parallel_reads=self._args.read_threads)
-
-        # Otherwise shard records before shuffling or repeating. A short file
-        # shard would otherwise repeat records to fill its batches while ranks
-        # with more files omit different records. Shuffling first would make
-        # record membership rank-dependent when no common seed is used.
-        if not shard_files:
-            self._dataset = self._dataset.shard(num_shards=self._args.comm_size, index=self._args.my_rank)
+            remainder = remainder.shard(num_shards=self._args.comm_size, index=self._args.my_rank)
+            if self._dataset is None:
+                self._dataset = remainder
+            else:
+                self._dataset = self._dataset.concatenate(remainder)
 
         if self._args.sample_shuffle != Shuffle.OFF:
             if self._args.sample_shuffle == Shuffle.SEED:
