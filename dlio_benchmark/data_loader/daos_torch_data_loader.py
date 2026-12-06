@@ -22,7 +22,7 @@ import pickle
 from torch.utils.data import Dataset
 
 from dlio_benchmark.common.constants import MODULE_DATA_LOADER
-from dlio_benchmark.common.enumerations import DataLoaderType, FormatType
+from dlio_benchmark.common.enumerations import DataLoaderType, DatasetType, FormatType
 from dlio_benchmark.data_loader.torch_data_loader import BaseTorchDataLoader
 from dlio_benchmark.utils.utility import utcnow, DLIOMPI, Profile, dft_ai
 from dlio_benchmark.utils.config import ConfigArguments
@@ -30,11 +30,20 @@ from dlio_benchmark.utils.config import ConfigArguments
 dlp = Profile(MODULE_DATA_LOADER)
 
 
+def read_npz(data):
+    with np.load(io.BytesIO(data), allow_pickle=True) as archive:
+        return archive["x"]
+
+
+def read_npy(data):
+    return np.load(io.BytesIO(data), allow_pickle=True)
+
+
 def get_format_reader(format):
     if format == FormatType.NPZ:
-        return lambda b: np.load(io.BytesIO(b), allow_pickle=True)["x"]
+        return read_npz
     elif format == FormatType.NPY:
-        return lambda b: np.load(io.BytesIO(b), allow_pickle=True)
+        return read_npy
     else:
         raise ValueError(f"TorchDaosDataset does not support {format} format")
 
@@ -64,6 +73,15 @@ class TorchDaosDataset(Dataset):
                                 path=prefix,
                                 transform_fn=get_format_reader(self.format_type))
 
+        selected_files = args.file_list_train if self.dataset_type is DatasetType.TRAIN else args.file_list_eval
+        objects_by_path = {obj[0]: obj for obj in self.dataset.objects}
+        self.dataset.objects = [objects_by_path[path] for path in sorted(selected_files)]
+        self.object_indices = {obj[0]: index for index, obj in enumerate(self.dataset.objects)}
+        # Match TorchDataset: file ownership comes from the first epoch while
+        # the sampler supplies the current epoch's sample order.
+        self.global_index_map = (args.train_global_index_map if self.dataset_type is DatasetType.TRAIN
+                                 else args.val_global_index_map)
+
         # self.num_samples = len(self.dataset)
         if num_workers == 0:
             self.worker_init(-1)
@@ -86,6 +104,12 @@ class TorchDaosDataset(Dataset):
     def __len__(self):
         return self.num_samples
 
+    def get_daos_index(self, image_idx):
+        if self.global_index_map:
+            filename, _ = self.global_index_map[image_idx]
+            return self.object_indices[filename]
+        return image_idx
+
     @dlp.log
     def __getitem__(self, image_idx):
         self.num_images_read += 1
@@ -93,7 +117,7 @@ class TorchDaosDataset(Dataset):
         self.logger.debug(f"{utcnow()} Rank {DLIOMPI.get_instance().rank()} reading {image_idx} sample")
         dlp.update(step=step)
         dft_ai.update(step=step)
-        return self.dataset.__getitem__(image_idx)
+        return self.dataset.__getitem__(self.get_daos_index(image_idx))
 
     @dlp.log
     def __getitems__(self, indices):
@@ -102,7 +126,8 @@ class TorchDaosDataset(Dataset):
         self.logger.debug(f"{utcnow()} Rank {DLIOMPI.get_instance().rank()} reading {len(indices)} samples")
         dlp.update(step=step)
         dft_ai.update(step=step)
-        return self.dataset.__getitems__(indices)
+        daos_indices = [self.get_daos_index(index) for index in indices]
+        return self.dataset.__getitems__(daos_indices)
 
 class DaosTorchDataLoader(BaseTorchDataLoader):
     @dlp.log_init

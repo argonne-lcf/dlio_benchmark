@@ -16,6 +16,7 @@
 """
 
 import os
+from pathlib import PurePosixPath
 
 from pydaos.torch import Dataset, Checkpoint
 from dlio_benchmark.utils.utility import Profile
@@ -23,8 +24,6 @@ from dlio_benchmark.common.constants import MODULE_STORAGE
 from dlio_benchmark.storage.storage_handler import DataStorage, Namespace
 from dlio_benchmark.common.enumerations import NamespaceType, MetadataType
 from dlio_benchmark.utils.config import ConfigArguments
-from concurrent.futures import ThreadPoolExecutor,  as_completed
-from multiprocessing import cpu_count
 
 dlp = Profile(MODULE_STORAGE)
 
@@ -90,8 +89,9 @@ class DaosTorchStorage(DataStorage):
         path = self.get_uri(id)
         path = os.path.normpath(path)
 
+        dir_prefix = path if path.endswith(os.sep) else path + os.sep
         for dir in self._dirs:
-            if dir.startswith(path):
+            if dir == path or dir.startswith(dir_prefix):
                 return MetadataType.DIRECTORY
         return MetadataType.FILE
 
@@ -102,8 +102,7 @@ class DaosTorchStorage(DataStorage):
         path = self.get_uri(id)
 
         if use_pattern:
-            path = path[:path.find("*")]
-            return [f for f in self._files if f.startswith(path)]
+            return [f for f in self._files if PurePosixPath(f).match(path)]
 
         if not path.endswith(os.sep):
             path += os.sep
@@ -139,29 +138,17 @@ class DaosTorchStorage(DataStorage):
         self._files = None
 
     def ensure_cache(self):
-        if self._dirs:
+        if self._dirs is not None:
             return
 
         with Dataset(self.pool, self.cont, self.prefix) as dataset:
             files = [name for (name, size) in dataset.objects]
 
-        def get_dir(fname):
-            d = os.path.dirname(fname)
-            return os.path.normpath(d)
+        if not files:
+            self._dirs = []
+            self._files = []
+            return
 
-        def process_chunk(chunk):
-            return {get_dir(fname) for fname in chunk}
-
-        workers = cpu_count()
-        chunk_size = len(files) // min(workers, len(files))
-
-        dirs = set()
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            futures = [ex.submit(process_chunk, files[i:i + chunk_size])
-                       for i in range(0, len(files), chunk_size)]
-
-            for future in as_completed(futures):
-                dirs.update(future.result())
-
-        self._dirs = dirs
-        self._files = files
+        dirs = {os.path.normpath(os.path.dirname(fname)) for fname in files}
+        self._dirs = sorted(dirs)
+        self._files = sorted(files)

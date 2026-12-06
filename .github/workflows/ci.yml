@@ -103,6 +103,10 @@ jobs:
         run: |
           source ${VENV_PATH}/bin/activate
           mpirun -np 2 pytest tests/dlio_file_shuffle_test.py -v
+      - name: test_daos_pytorch
+        run: |
+          source ${VENV_PATH}/bin/activate
+          pytest tests/dlio_daos_pytorch_test.py -v
       - name: test_checkpoint_epoch
         run: |
           source ${VENV_PATH}/bin/activate

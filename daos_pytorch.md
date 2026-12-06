@@ -16,7 +16,7 @@ Since `DAOS PyTorch` client was not released outside the `master` branch you'd n
 
 ```bash
 
-$: pip install $(DAOS_BUILD_OUTPUT)/install/lib/daos/python
+$: pip install ${DAOS_BUILD_OUTPUT}/install/lib/daos/python
 
 ```
 
@@ -27,7 +27,7 @@ $: pip install $(DAOS_BUILD_OUTPUT)/install/lib/daos/python
 
 ```bash
 # LD_LIBRARY_PATH is needed to load DAOS libraries from build directory
-export LD_LIBRARY_PATH=/lus/flare/projects/DAOS_Testing/daos/install/lib64/:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH="${DAOS_BUILD_OUTPUT}/install/lib64:${LD_LIBRARY_PATH}"
 
 mpiexec --np ${NTOTRANKS} -ppn ${NRANKS} --cpu-bind depth -d ${NDEPTH} --no-vni \
 	dlio_benchmark workload=daos_pytorch \
