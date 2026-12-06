@@ -39,38 +39,17 @@ if "ppc" in sysconfig.get_platform():
 else:
     deps.extend(x86_deps)
 
-# Extras cannot configure pip indexes. Direct wheel references select the
-# requested build even when another PyTorch build is already installed.
-def pytorch_deps(backend):
-    packages = {"torch": "2.5.1", "torchaudio": "2.5.1", "torchvision": "0.20.1"}
-    supported = (
-        'implementation_name == "cpython" and sys_platform == "linux" '
-        'and platform_machine == "x86_64" '
-        'and python_version >= "3.9" and python_version < "3.13"'
-    )
-    requirements = []
-    for package, version in packages.items():
-        for minor in range(9, 13):
-            tag = f"cp3{minor}"
-            requirements.append(
-                f"{package} @ https://download.pytorch.org/whl/{backend}/"
-                f"{package}-{version}%2B{backend}-{tag}-{tag}-linux_x86_64.whl"
-                f' ; {supported} and python_version == "3.{minor}"'
-            )
-    # Fail resolution on unsupported targets instead of selecting another build.
-    requirements.append(
-        f'torch==2.5.1+{backend}; implementation_name != "cpython" '
-        'or sys_platform != "linux" or platform_machine != "x86_64" '
-        'or python_version < "3.9" or python_version >= "3.13"'
-    )
-    return requirements
+# Keep package metadata PyPI-compatible. The documented two-step installation
+# selects the backend-specific wheel from PyTorch's official package index.
+def pytorch_deps():
+    return ["torch==2.5.1", "torchaudio==2.5.1", "torchvision==0.20.1"]
 
 
 extras = {
     "test": test_deps,
-    "cpu": pytorch_deps("cpu"),
-    "cuda": pytorch_deps("cu124") + ["nvidia-dali-cuda120>=1.34.0"],
-    "rocm": pytorch_deps("rocm6.2"),
+    "cpu": pytorch_deps(),
+    "cuda": pytorch_deps() + ["nvidia-dali-cuda120>=1.34.0"],
+    "rocm": pytorch_deps(),
     "dftracer": [
         "dftracer>=2.2.0,<2.3.0",
     ],
@@ -132,10 +111,6 @@ setup(
         "dlio_benchmark.configs.hydra.job_logging": ["*.yaml"],
         "dlio_benchmark.configs.workload": ["*.yaml"],
     },
-    dependency_links=[
-        "https://download.pytorch.org/whl/cpu",
-        "https://developer.download.nvidia.com/compute/redist",
-    ],
     install_requires=deps,
     tests_require=test_deps,
     extras_require=extras,

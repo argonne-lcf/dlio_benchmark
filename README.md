@@ -35,20 +35,26 @@ pip install .[dftracer]
 
 ### PyTorch CPU, CUDA, or ROCm installation
 
-Install DLIO with the extra for your hardware:
+Install PyTorch 2.5.1, torchvision 0.20.1, and torchaudio 2.5.1 from the
+official index for your hardware, then install DLIO with the matching extra:
 
 ```bash
-python -m pip install '.[cpu]'   # CPU-only PyTorch
-python -m pip install '.[cuda]'  # NVIDIA: CUDA 12.4, includes DALI
-python -m pip install '.[rocm]'  # AMD: ROCm 6.2
+# CPU-only PyTorch
+python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install '.[cpu]'
+
+# NVIDIA: CUDA 12.4, includes DALI
+python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+python -m pip install '.[cuda]'
+
+# AMD: ROCm 6.2
+python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/rocm6.2
+python -m pip install '.[rocm]'
 ```
 
-These extras install PyTorch 2.5.1, torchvision 0.20.1, and torchaudio 2.5.1
-from the official PyTorch wheel URLs, without a separate PyTorch installation
-or index option. They support Linux x86_64 with CPython 3.9–3.12. Use one
-hardware extra per environment; unsupported targets fail resolution rather
-than selecting another build. Your GPU and driver must support the selected
-CUDA or ROCm version.
+Use one hardware extra per environment. Your GPU and driver must support the
+selected CUDA or ROCm version. If the corresponding PyTorch packages are
+already installed, the second step can be used on its own.
 
 The base install retains the original unpinned PyTorch dependencies. DALI is
 selected by the CUDA extra only. `requirements.txt` retains the original

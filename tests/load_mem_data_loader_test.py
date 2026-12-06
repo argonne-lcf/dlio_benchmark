@@ -107,3 +107,29 @@ def test_read_respects_configured_pin_memory(loader, monkeypatch, pin_memory):
 
     assert len(pin_calls) == (len(batches) if pin_memory else 0)
     assert all(actual is expected for actual, expected in zip(loader._preloaded_batches, batches))
+
+
+@pytest.mark.parametrize("pin_memory", [False, True])
+def test_read_preserves_namedtuple_batches(loader, monkeypatch, pin_memory):
+    from collections import namedtuple
+
+    batch_type = namedtuple("Batch", ["inputs", "targets"])
+    batch = batch_type(torch.zeros((2, 3)), torch.ones(2, dtype=torch.int64))
+    loader._args.pin_memory = pin_memory
+    loader._torch_loader.next.return_value = iter([batch])
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda tensor: False)
+    pin_calls = []
+    monkeypatch.setattr(
+        torch.Tensor, "pin_memory",
+        lambda tensor: pin_calls.append(tensor) or tensor,
+    )
+
+    loader.read()
+
+    assert len(loader._preloaded_batches) == 1
+    cached = loader._preloaded_batches[0]
+    assert isinstance(cached, batch_type)
+    assert cached.inputs is batch.inputs
+    assert cached.targets is batch.targets
+    assert len(pin_calls) == (2 if pin_memory else 0)

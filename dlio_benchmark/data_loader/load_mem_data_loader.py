@@ -14,8 +14,6 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 """
-import math
-import numpy as np
 import time
 import torch
 
@@ -55,7 +53,6 @@ class LoadMemDataLoader(BaseDataLoader):
 
         self.logger.info("Preloading data")
         pin_memory = self._args.pin_memory and torch.cuda.is_available()
-        batch_num = 0
         for batch in self._torch_loader.next():
             # Pin the batch for faster H2D transfer, but do NOT reshape.
             # The batch shape must stay identical to what the pytorch
@@ -69,10 +66,12 @@ class LoadMemDataLoader(BaseDataLoader):
                     if pin_memory and isinstance(t, torch.Tensor) and not t.is_pinned():
                         t = t.pin_memory()
                     pinned.append(t)
-                batch = type(batch)(pinned)
+                if isinstance(batch, tuple) and hasattr(batch, "_fields"):
+                    batch = type(batch)(*pinned)
+                else:
+                    batch = type(batch)(pinned)
 
             self._preloaded_batches.append(batch)
-            batch_num += 1
 
         if self._args.my_rank == 0:
             self.logger.info(f"Preloaded {len(self._preloaded_batches)} batches into memory")

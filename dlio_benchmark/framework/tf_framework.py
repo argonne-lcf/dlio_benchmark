@@ -119,8 +119,8 @@ class TFFramework(Framework):
 
     @dlp.log
     def stop_framework_profiler(self):
-        if self.profiling:
-           self.tensorboard.stop()
+        # if self.profiling:
+        #    self.tensorboard.stop()
         pass
 
     @dlp.log

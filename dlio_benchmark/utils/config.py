@@ -43,6 +43,7 @@ class ConfigArguments:
     # command line argument
     # Framework to use
     model: Model = Model.DEFAULT
+    model_name: str = Model.DEFAULT.value
     framework: FrameworkType = FrameworkType.TENSORFLOW
     # Dataset format, such as PNG, JPEG
     format: FormatType = FormatType.TFRECORD
@@ -286,6 +287,15 @@ class ConfigArguments:
         if DFTRACER_ENABLE and dlp_logger:
             dlp_logger.finalize()
 
+    def validate_native_compute(self):
+        if (self.do_train and self.compute and self.comm_size > 1
+                and self.model not in (Model.DEFAULT, Model.SLEEP)):
+            raise ValueError(
+                "Native compute with multiple MPI ranks is not supported because "
+                "parameter and gradient synchronization are not implemented. "
+                "Run with one rank or set workload.train.compute=false."
+            )
+
     @dlp.log
     def validate(self):
         """ validate whether the parameters are set correctly"""
@@ -339,13 +349,7 @@ class ConfigArguments:
             elif self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism < self.comm_size:
                 raise Exception(f"Comm size: {self.comm_size} is larger than 3D parallelism size: {self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism}")
 
-        if (self.do_train and self.compute and self.comm_size > 1
-                and self.model not in (Model.DEFAULT, Model.SLEEP)):
-            raise ValueError(
-                "Native compute with multiple MPI ranks is not supported because "
-                "parameter and gradient synchronization are not implemented. "
-                "Run with one rank or set workload.train.compute=false."
-            )
+        self.validate_native_compute()
 
         if (self.do_train and self.compute and self.model in (Model.DEFAULT, Model.SLEEP)
                 and not self.computation_time):
@@ -548,8 +552,7 @@ class ConfigArguments:
                 self.data_loader_sampler = DataLoaderSampler.ITERATIVE
             elif self.data_loader in [DataLoaderType.PYTORCH, DataLoaderType.DAOS_PYTORCH, DataLoaderType.DALI, DataLoaderType.LOAD_MEM]:
                 self.data_loader_sampler = DataLoaderSampler.INDEX
-            else:
-                # TODOMEET: Check with Hari on this
+            elif self.data_loader == DataLoaderType.SYNTHETIC:
                 self.data_loader_sampler = DataLoaderSampler.ITERATIVE
         if self.data_loader_classname is not None:
             from dlio_benchmark.data_loader.base_data_loader import BaseDataLoader
@@ -909,7 +912,7 @@ def GetConfig(args, key):
 
     if len(keys) > 1 and keys[0] == "model":
         if keys[1] == "name":
-            value = args.model
+            value = args.model_name
         elif keys[1] == "type":
             value = args.model_type
         elif keys[1] == "model_size_bytes":
@@ -1227,6 +1230,7 @@ def LoadConfig(args, config):
 
     if 'model' in config:
         if 'name' in config['model']:
+            args.model_name = config['model']['name']
             try:
                 args.model = Model(config['model']['name'])
             except ValueError as error:

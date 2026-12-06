@@ -77,6 +77,7 @@ class DLIOBenchmark(object):
         self.comm_size = self.args.comm_size = DLIOMPI.get_instance().size()
         self.data_folder = self.args.data_folder
         self.storage_root = self.args.storage_root
+        self.args.validate_native_compute()
         model_enum = self.args.model if self.args.compute else Model.DEFAULT
         self.framework = FrameworkFactory().get_framework(self.args.framework,
                                                           self.args.do_profiling, model_enum)

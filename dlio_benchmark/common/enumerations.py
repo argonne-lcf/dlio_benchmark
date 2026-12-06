@@ -125,14 +125,6 @@ class Model(Enum):
     def __str__(self):
         return self.value
 
-class Loss(Enum):
-    """
-    Loss functions for models
-    """
-    MSE = 'mse'
-    CE = 'cross_entropy'
-    NONE = 'none'
-
 class ComputationType(Enum):
     """
     Different Computation Type for training loop.

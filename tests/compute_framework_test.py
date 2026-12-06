@@ -8,6 +8,13 @@ from dlio_benchmark.utils.config import ConfigArguments
 from dlio_benchmark.utils.utility import DLIOMPI
 
 
+@pytest.fixture(autouse=True)
+def reset_config_arguments():
+    ConfigArguments.reset()
+    yield
+    ConfigArguments.reset()
+
+
 def _args():
     mpi = DLIOMPI.get_instance()
     try:
@@ -266,6 +273,8 @@ def test_unknown_native_model_is_rejected_but_legacy_name_sleeps():
         LoadConfig(args, {"train": {"compute": True}, "model": {"name": "legacy"}})
     LoadConfig(args, {"train": {"compute": False}, "model": {"name": "legacy"}})
     assert args.model is Model.SLEEP
+    from dlio_benchmark.utils.config import GetConfig
+    assert GetConfig(args, "model.name") == "legacy"
 
 
 
@@ -614,3 +623,67 @@ def test_synthetic_respects_configured_pin_memory(monkeypatch, native, pin_memor
 
     expected_tensors = 2 if native else 1
     assert len(pin_calls) == (expected_tensors if pin_memory else 0)
+
+
+def test_tensorflow_profiler_stop_retains_base_behavior():
+    pytest.importorskip("tensorflow")
+    from unittest.mock import Mock
+    from dlio_benchmark.framework.tf_framework import TFFramework
+
+    framework = TFFramework.__new__(TFFramework)
+    framework.profiling = True
+    framework.tensorboard = Mock()
+
+    framework.stop_framework_profiler()
+
+    framework.tensorboard.stop.assert_not_called()
+
+
+def test_synthetic_defaults_to_iterative_sampling():
+    from dlio_benchmark.common.enumerations import DataLoaderSampler, DataLoaderType
+
+    args = ConfigArguments.__new__(ConfigArguments)
+    args.comm_size = 1
+    args.my_rank = 0
+    args.data_loader = DataLoaderType.SYNTHETIC
+
+    args.derive_configurations()
+
+    assert args.data_loader_sampler is DataLoaderSampler.ITERATIVE
+
+
+@pytest.mark.parametrize("loader_type", ["native_dali", "custom", "none"])
+def test_unrelated_loader_sampler_defaults_remain_unset(loader_type):
+    from dlio_benchmark.common.enumerations import DataLoaderType
+
+    args = ConfigArguments.__new__(ConfigArguments)
+    args.comm_size = 1
+    args.my_rank = 0
+    args.data_loader = DataLoaderType(loader_type)
+
+    args.derive_configurations()
+
+    assert args.data_loader_sampler is None
+
+
+def test_native_compute_rejects_before_framework_construction(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from dlio_benchmark import main as main_module
+
+    def configure_native(config_args, cfg):
+        config_args.do_train = True
+        config_args.compute = True
+        config_args.model = Model.BERT
+
+    fake_mpi = SimpleNamespace(comm=Mock(), rank=lambda: 0, size=lambda: 2)
+    framework_factory = Mock(side_effect=AssertionError("framework must not be constructed"))
+    monkeypatch.setattr(main_module, "LoadConfig", configure_native)
+    monkeypatch.setattr(main_module.os, "makedirs", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main_module.DLIOMPI, "get_instance", lambda: fake_mpi)
+    monkeypatch.setattr(main_module.FrameworkFactory, "get_framework", framework_factory)
+
+    with pytest.raises(ValueError, match="multiple MPI ranks"):
+        main_module.DLIOBenchmark({})
+
+    framework_factory.assert_not_called()
