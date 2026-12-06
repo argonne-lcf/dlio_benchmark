@@ -64,7 +64,7 @@ class TorchDaosDataset(Dataset):
         self.logger = args.logger
         self.dlp_logger = None
 
-        # to avoid loading pydoas.torch at the top level if not needed or not installed
+        # to avoid loading pydaos.torch at the top level if not needed or not installed
         from pydaos.torch import Dataset as DaosDataset
 
         prefix = os.path.join(args.data_folder, f"{self.dataset_type}")

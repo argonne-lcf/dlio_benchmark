@@ -3,7 +3,7 @@
 ## Prerequisites
 
  - Python 3.10 or higher
- - openmpi and openmpi-devel packages
+ - MPI implementation and development headers
  - DAOS client libraries built and installed from [master branch](https://github.com/daos-stack/daos/tree/master/src/client/pydaos/torch)
  - configured and working DAOS agent on the compute nodes
 
@@ -24,6 +24,7 @@ $: pip install ${DAOS_BUILD_OUTPUT}/install/lib/daos/python
 
 ## Example of running benchmark with `DAOS` PyTorch client
 
+This loader supports the `npz` and `npy` dataset formats. The launcher flags below are for MPICH/PALS; adjust them for your site's MPI implementation.
 
 ```bash
 # LD_LIBRARY_PATH is needed to load DAOS libraries from build directory

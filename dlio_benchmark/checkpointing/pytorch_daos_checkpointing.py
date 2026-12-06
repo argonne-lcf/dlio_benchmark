@@ -65,7 +65,7 @@ class PyTorchDaosCheckpointing(PyTorchCheckpointing):
             loaded_state = torch.load(f)
         state.clear()
         state.update(loaded_state)
-        self.logger.debug(f"checkpoint state loaded: {state}")
+        self.logger.debug("checkpoint state loaded: keys=%s", list(state.keys()))
         assert(len(state.keys())>0)
 
     @dft_ai.checkpoint.capture

@@ -64,8 +64,6 @@ class FakeWriter:
 
 
 class FakeCheckpoint:
-    writes = {}
-
     def __init__(self, *args, **kwargs):
         self.writes = {}
 
@@ -79,7 +77,6 @@ class FakeCheckpoint:
 @pytest.fixture
 def fake_pydaos(monkeypatch):
     FakeDataset.reset()
-    FakeCheckpoint.writes = {}
     pydaos = ModuleType("pydaos")
     torch_api = ModuleType("pydaos.torch")
     torch_api.Dataset = FakeDataset
