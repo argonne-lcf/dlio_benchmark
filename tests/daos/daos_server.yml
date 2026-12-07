@@ -1,0 +1,27 @@
+# Ephemeral single-engine DAOS server in tmpfs
+name: daos_server
+mgmt_svc_replicas: ['localhost']
+port: 10001
+provider: ofi+tcp
+transport_config:
+  allow_insecure: true
+control_log_mask: INFO
+disable_hugepages: true
+disable_vfio: true
+system_ram_reserved: 1
+engines:
+  - targets: 1
+    nr_xs_helpers: 0
+    env_vars:
+      # CI runners may only have 1-2 cores
+      - DAOS_TARGET_OVERSUBSCRIBE=1
+    first_core: 0
+    fabric_iface: eth0
+    fabric_iface_port: 31416
+    log_file: /tmp/daos_engine.0.log
+    log_mask: ERR
+    storage:
+      - class: ram
+        scm_mount: /mnt/daos
+        scm_size: 4
+        scm_hugepages_disabled: true
