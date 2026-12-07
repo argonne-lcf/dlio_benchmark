@@ -437,7 +437,9 @@ jobs:
         run: docker exec -e DAOS_POOL -e DAOS_CONT dlio-daos pytest tests/dlio_daos_benchmark_test.py -v
       - name: daos_logs
         if: failure() && matrix.python == '3.11' && matrix.venv == 'via-setup'
-        run: docker logs dlio-daos
+        run: |
+          docker logs dlio-daos
+          docker exec dlio-daos cat /tmp/daos_engine.0.log
       - name: stop_daos
         if: always() && matrix.python == '3.11' && matrix.venv == 'via-setup'
         run: docker rm -f dlio-daos

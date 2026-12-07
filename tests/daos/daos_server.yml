@@ -12,6 +12,9 @@ system_ram_reserved: 1
 engines:
   - targets: 1
     nr_xs_helpers: 0
+    env_vars:
+      # CI runners may only have 1-2 cores
+      - DAOS_TARGET_OVERSUBSCRIBE=1
     first_core: 0
     fabric_iface: eth0
     fabric_iface_port: 31416
