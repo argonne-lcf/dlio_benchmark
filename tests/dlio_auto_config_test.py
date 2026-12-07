@@ -14,16 +14,21 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 """
+import gzip
 import io
 import json
+import os
 import statistics
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from dlio_benchmark.auto_config.parser import TraceEvent, parse_traces
+from dlio_benchmark.auto_config.parser import TraceEvent, find_trace_files, parse_traces
 from dlio_benchmark.auto_config.extractor import SchemaExtractor
 from dlio_benchmark.auto_config.generator import generate_yaml
 from dlio_benchmark.auto_config.compare import compare_traces, _compute_stats
@@ -51,6 +56,23 @@ def _pfw_line(name, cat, ts, dur, pid=1, tid=1, filename=None, size=None):
 
 def _write_pfw(path: Path, lines: list[str]) -> None:
     path.write_text("\n".join(lines) + "\n")
+
+
+def test_module_entry_point():
+    repo = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(repo), env.get("PYTHONPATH")])
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "dlio_benchmark.auto_config", "--help"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "analyze" in result.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +113,47 @@ class TestParser:
         events = parse_traces([pfw])
         ts = [e.ts for e in events]
         assert ts == sorted(ts)
+
+    def test_gzip_trace_discovery_and_parsing(self, tmp_path):
+        trace = tmp_path / "trace-0-of-1.pfw.gz"
+        with gzip.open(trace, "wt") as fh:
+            fh.write(_pfw_line("read", "POSIX", 100, 10, size=4096) + "\n")
+
+        assert find_trace_files(str(tmp_path)) == [trace]
+        events = parse_traces([trace])
+        assert len(events) == 1
+        assert events[0].size == 4096
+
+    def test_instrumenter_discovers_gzip_traces(self, monkeypatch, tmp_path):
+        from dlio_benchmark.auto_config.instrument import DFTracerInstrumenter
+
+        trace = tmp_path / "trace-0-of-1.pfw.gz"
+        with gzip.open(trace, "wt") as fh:
+            fh.write(_pfw_line("read", "POSIX", 100, 10, size=4096) + "\n")
+        monkeypatch.setattr(
+            "dlio_benchmark.auto_config.instrument.subprocess.run",
+            lambda *args, **kwargs: SimpleNamespace(returncode=0),
+        )
+
+        instrumenter = DFTracerInstrumenter(
+            data_roots=[str(tmp_path)], output_dir=str(tmp_path)
+        )
+        assert instrumenter.run("true") == [trace]
+
+    def test_instrumenter_discovers_json_fallback(self, monkeypatch, tmp_path):
+        from dlio_benchmark.auto_config.instrument import DFTracerInstrumenter
+
+        trace = tmp_path / "trace-0-of-1.json"
+        trace.write_text(_pfw_line("read", "POSIX", 100, 10, size=4096) + "\n")
+        monkeypatch.setattr(
+            "dlio_benchmark.auto_config.instrument.subprocess.run",
+            lambda *args, **kwargs: SimpleNamespace(returncode=0),
+        )
+
+        instrumenter = DFTracerInstrumenter(
+            data_roots=[str(tmp_path)], output_dir=str(tmp_path)
+        )
+        assert instrumenter.run("true") == [trace]
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +292,51 @@ class TestGenerator:
         assert cfg["dataset"]["record_length"] == 65536
         assert cfg["reader"]["batch_size"] == 8
         assert cfg["reader"]["read_threads"] == 4
+        assert cfg["train"]["computation_time"]["mean"] == 0.042
+
+    def test_native_timing_round_trip_preserves_dataset_and_nested_lists(self, tmp_path):
+        from dlio_benchmark.auto_config.extractor import DLIOSchema
+        from dlio_benchmark.auto_config.confidence import ParameterEstimate, Confidence
+
+        computation_time = {
+            "type": "mixture",
+            "n_components": 2,
+            "components": [
+                {"weight": 0.25, "params": {"type": "normal", "mean": 0.001, "stdev": 0.0001}},
+                {"weight": 0.75, "params": {"type": "normal", "mean": 0.004, "stdev": 0.0002}},
+            ],
+            "max_bound": 0.006,
+        }
+        preprocess_time = {
+            "type": "weibull", "shape": 1.7, "scale": 0.01, "max_bound": 0.05
+        }
+        schema = DLIOSchema(
+            format=ParameterEstimate("npy", Confidence.HIGH, "test"),
+            data_folder=ParameterEstimate("/data/train", Confidence.HIGH, "test"),
+            record_length=ParameterEstimate(65536, Confidence.HIGH, "test"),
+            num_files_train=ParameterEstimate(100, Confidence.HIGH, "test"),
+            batch_size=ParameterEstimate(8, Confidence.HIGH, "test"),
+            epochs=ParameterEstimate(2, Confidence.HIGH, "test"),
+            do_checkpoint=ParameterEstimate(True, Confidence.HIGH, "test"),
+            computation_time_mean=ParameterEstimate(0.042, Confidence.LOW, "Python fallback"),
+            computation_time_stdev=ParameterEstimate(0.003, Confidence.LOW, "Python fallback"),
+        )
+
+        output = tmp_path / "native-timing.yaml"
+        generate_yaml(
+            schema,
+            str(output),
+            computation_time=computation_time,
+            preprocess_time=preprocess_time,
+        )
+        config = yaml.safe_load(output.read_text())
+
+        assert config["dataset"]["num_files_train"] == 100
+        assert config["reader"]["batch_size"] == 8
+        assert config["train"]["epochs"] == 2
+        assert config["workflow"]["checkpoint"] is True
+        assert config["train"]["computation_time"] == computation_time
+        assert config["reader"]["preprocess_time"] == preprocess_time
 
     def test_low_confidence_comment_present(self, tmp_path):
         from dlio_benchmark.auto_config.extractor import DLIOSchema

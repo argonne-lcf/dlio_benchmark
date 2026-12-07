@@ -14,6 +14,8 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 """
+from __future__ import annotations
+
 """
 Two modes of instrumentation:
 
@@ -52,6 +54,8 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from .parser import find_trace_files
 
 logger = logging.getLogger(__name__)
 
@@ -99,9 +103,7 @@ class DFTracerInstrumenter:
         except KeyboardInterrupt:
             logger.info("Interrupted — collecting traces so far")
 
-        pfw_files = sorted(self.output_dir.glob("*.pfw"))
-        if not pfw_files:
-            pfw_files = sorted(self.output_dir.glob("trace*.json"))
+        pfw_files = find_trace_files(str(self.output_dir))
         logger.info(f"Found {len(pfw_files)} trace file(s)")
         return pfw_files
 

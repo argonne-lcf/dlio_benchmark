@@ -721,6 +721,75 @@ For example, to specify distribution of the computation time, one can specify th
       lam: 1.0
       type: poisson
 
+* Lognormal Distribution
+
+.. code-block:: yaml
+
+   computation_time:
+      mean: -2.0
+      sigma: 0.4
+      type: lognormal
+      max_bound: 0.1
+
+* Weibull Distribution
+
+.. code-block:: yaml
+
+   reader:
+      preprocess_time:
+         shape: 1.7
+         scale: 0.01
+         type: weibull
+         max_bound: 0.05
+
+* Gaussian Mixture Distribution
+
+.. code-block:: yaml
+
+   computation_time:
+      type: mixture
+      n_components: 2
+      components:
+        - weight: 0.25
+          params:
+            type: normal
+            mean: 0.001
+            stdev: 0.0001
+        - weight: 0.75
+          params:
+            type: normal
+            mean: 0.004
+            stdev: 0.0002
+      max_bound: 0.006
+
+For lognormal timing, ``mean`` is the mean of the natural logarithm of the
+samples and ``sigma`` is its standard deviation. Weibull ``scale`` multiplies
+NumPy's Weibull draw. Mixture components are Normal distributions and weights
+are normalized before component selection. ``max_bound`` is an upper clamp
+applied after DLIO's existing absolute-value conversion of negative draws.
+It is optional for any timing mapping.
+
+Automatic timing extraction from dftracer
+-----------------------------------------
+
+The Python analyzer remains the source of dataset, reader, epoch, and fallback
+computation-time fields. An optional native adapter can replace the timing
+portion with distributions fitted by Ray's ``dftracer-utils`` generator:
+
+.. code-block:: console
+
+   python -m pip install 'dlio_benchmark[auto-config]'
+   python -m dlio_benchmark.auto_config analyze \
+       --trace-dir ./traces --data-roots /data/imagenet \
+       --timing-backend auto --output dlio_imagenet.yaml
+
+The supported backends are ``python`` (never invokes native code), ``auto``
+(tries native timing and falls back with a warning), and ``dftracer-utils``
+(returns an error if the native fit fails). The adapter targets
+``dftracer-utils==0.0.14`` and its ``--directory``/``--output`` interface. Use
+``--timing-event-map`` for a non-default event mapping and
+``--dftracer-utils-executable`` when the executable is not on ``PATH``.
+
 How to create a DLIO configuration YAML file
 =============================================
 Creating a YAML file for a workload is very straight forward. Most of the options are essentially the same with the actual workload, such as ``framework``, ``reader``, and many options in ``train``, ``evaluation``, such as ``epochs``. The main work involved is to find out the dataset information and the computation time. For the former, one can to check the original dataset to find out the number of files for training, how many samples per file, and the sample size, data format, etc. For the latter, one has to run the actual workload to find out the comptuation time per training step. One might have to add timing stamp before and after the training step. 

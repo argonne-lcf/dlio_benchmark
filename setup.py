@@ -42,6 +42,7 @@ else:
 
 extras = {
     "test": test_deps,
+    "auto-config": ["dftracer-utils==0.0.14; python_version >= '3.8'"],
     "dftracer": [
         "dftracer>=2.0.1",
     ],

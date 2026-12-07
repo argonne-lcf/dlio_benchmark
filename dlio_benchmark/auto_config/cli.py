@@ -14,6 +14,8 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 """
+from __future__ import annotations
+
 """
 CLI entry point for dlio_benchmark.auto_config.
 
@@ -33,6 +35,10 @@ Examples:
       --trace-dir ./traces \\
       --data-roots /data/imagenet \\
       --output dlio_imagenet.yaml
+
+  python -m dlio_benchmark.auto_config analyze \\
+      --trace-dir ./traces --data-roots /data/imagenet \\
+      --timing-backend auto --output dlio_imagenet.yaml
 
   python -m dlio_benchmark.auto_config validate \\
       --config dlio_imagenet.yaml
@@ -56,11 +62,37 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _generate_config(args: argparse.Namespace, events: list) -> int:
+    from .extractor import SchemaExtractor
+    from .generator import generate_yaml
+    from .timing import TimingBackendError, resolve_timing_overrides
+
+    schema = SchemaExtractor(data_roots=args.data_roots).extract(events)
+    try:
+        timing = resolve_timing_overrides(
+            trace_dir=args.trace_dir,
+            backend=args.timing_backend,
+            executable=args.dftracer_utils_executable,
+            event_map=args.timing_event_map,
+        )
+    except TimingBackendError as exc:
+        logger.error("Timing extraction failed: %s", exc)
+        return 1
+
+    generate_yaml(
+        schema,
+        args.output,
+        workload_name=args.name,
+        computation_time=timing.computation_time,
+        preprocess_time=timing.preprocess_time,
+    )
+    logger.info("Config written to %s", args.output)
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from .instrument import DFTracerInstrumenter
     from .parser import parse_traces
-    from .extractor import SchemaExtractor
-    from .generator import generate_yaml
 
     instrumenter = DFTracerInstrumenter(
         data_roots=args.data_roots,
@@ -72,27 +104,19 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     events = parse_traces(pfw_files, data_roots=args.data_roots)
-    schema = SchemaExtractor(data_roots=args.data_roots).extract(events)
-    generate_yaml(schema, args.output, workload_name=args.name)
-    logger.info(f"Config written to {args.output}")
-    return 0
+    return _generate_config(args, events)
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
     from .parser import find_trace_files, parse_traces
-    from .extractor import SchemaExtractor
-    from .generator import generate_yaml
 
     pfw_files = find_trace_files(args.trace_dir)
     if not pfw_files:
-        logger.error(f"No .pfw files found in {args.trace_dir}")
+        logger.error(f"No .pfw or .pfw.gz files found in {args.trace_dir}")
         return 1
 
     events = parse_traces(pfw_files, data_roots=args.data_roots)
-    schema = SchemaExtractor(data_roots=args.data_roots).extract(events)
-    generate_yaml(schema, args.output, workload_name=args.name)
-    logger.info(f"Config written to {args.output}")
-    return 0
+    return _generate_config(args, events)
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -161,6 +185,27 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 0 if report.overall_score >= 0.7 else 1
 
 
+def _add_timing_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--timing-backend",
+        choices=("python", "auto", "dftracer-utils"),
+        default="python",
+        help="python: existing inference only; auto: native fit with fallback; "
+             "dftracer-utils: require the native fit (default: python)",
+    )
+    parser.add_argument(
+        "--dftracer-utils-executable",
+        default="dftracer_gen_dlio_config",
+        help="Native executable from dftracer-utils==0.0.14",
+    )
+    parser.add_argument(
+        "--timing-event-map",
+        default=None,
+        metavar="YAML",
+        help="Optional fetch_block/fetch_iter/preprocess/item event mapping",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python -m dlio_benchmark.auto_config",
@@ -177,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Directory to write .pfw trace files (default: ./auto_config_traces)")
     run.add_argument("--output", default="dlio_auto.yaml", help="Output YAML path")
     run.add_argument("--name", default="auto_generated", help="Workload name in config")
+    _add_timing_arguments(run)
 
     # -- analyze --
     analyze = sub.add_parser("analyze", help="Parse existing traces and generate a DLIO config")
@@ -185,6 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Dataset root directories (for filtering)")
     analyze.add_argument("--output", default="dlio_auto.yaml", help="Output YAML path")
     analyze.add_argument("--name", default="auto_generated", help="Workload name in config")
+    _add_timing_arguments(analyze)
 
     # -- validate --
     validate = sub.add_parser("validate", help="Validate a DLIO YAML config")

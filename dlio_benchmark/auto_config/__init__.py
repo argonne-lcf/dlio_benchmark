@@ -13,6 +13,9 @@ Pipeline:
 CLI:
   python -m dlio_benchmark.auto_config run --command "..." --data-roots /data --output config.yaml
   python -m dlio_benchmark.auto_config analyze --trace-dir ./traces --output config.yaml
+  python -m dlio_benchmark.auto_config analyze \
+      --trace-dir ./traces --data-roots /data/imagenet \
+      --timing-backend auto --output dlio_imagenet.yaml
   python -m dlio_benchmark.auto_config validate --config config.yaml
   python -m dlio_benchmark.auto_config compare --original-trace ./t1 --dlio-trace ./t2
 """
