@@ -141,3 +141,27 @@ def test_tensorflow_accepts_torch_tensors_requiring_gradients():
 
     np.testing.assert_array_equal(prepared_inputs.numpy(), inputs.detach().numpy())
     np.testing.assert_array_equal(prepared_target.numpy(), target.numpy())
+
+
+def test_batch_completion_synchronizes_train_and_eval(framework, monkeypatch):
+    instance, _, _ = framework
+    events = []
+    train_result = (object(), object())
+    eval_result = (object(), object())
+    monkeypatch.setattr(
+        instance, "_train_step",
+        lambda inputs, target: events.append("train") or train_result,
+    )
+    monkeypatch.setattr(
+        instance, "_eval_step",
+        lambda inputs, target: events.append("eval") or eval_result,
+    )
+    monkeypatch.setattr(
+        instance, "_synchronize_for_trace",
+        lambda: events.append("synchronize"),
+    )
+    batch = (np.ones((2, 3), dtype=np.float32), np.zeros(2, dtype=np.int64))
+
+    assert instance._train_batch(batch) is train_result
+    assert instance._evaluate_batch(batch) is eval_result
+    assert events == ["train", "synchronize", "eval", "synchronize"]

@@ -82,12 +82,14 @@ class SyntheticDataLoader(BaseDataLoader):
             dft_ai.dataloader.fetch.start()
             time.sleep(self._args.iter_time)
             batch = self.getitem()
+            dlp.update(step=step)
             dft_ai.update(step=step)
             dft_ai.dataloader.fetch.stop()
             step += 1
             yield batch
 
         self.epoch_number += 1
+        dlp.update(epoch=self.epoch_number)
         dft_ai.update(epoch=self.epoch_number)
 
     @dlp.log

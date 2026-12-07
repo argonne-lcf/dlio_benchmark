@@ -155,6 +155,10 @@ class TFFramework(Framework):
     def _prepare_target(self, target):
         return tf.cast(self._as_tensor(target), tf.int32)
 
+    def _synchronize_for_trace(self):
+        if tf.config.list_logical_devices("GPU"):
+            tf.test.experimental.sync_devices()
+
     def _train_step(self, inputs, target):
         with tf.GradientTape() as tape:
             with self._trace_phase("forward_pass"):

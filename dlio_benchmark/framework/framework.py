@@ -50,6 +50,7 @@ class Framework(ABC):
     def __init__(self):
         self.args = ConfigArguments.get_instance()
         self.output_folder = self.args.output_folder
+        self._model = None
 
 
     @abstractmethod
@@ -121,7 +122,6 @@ class Framework(ABC):
         return value
 
     @classmethod
-    @abstractmethod
     def _as_tensor(cls, value):
         """Convert a value into a native backend tensor."""
         raise NotImplementedError
@@ -133,11 +133,9 @@ class Framework(ABC):
             raise ValueError("Native model training requires a target")
         return self._prepare_inputs(inputs), self._prepare_target(target)
 
-    @abstractmethod
     def _prepare_inputs(self, inputs):
         raise NotImplementedError
 
-    @abstractmethod
     def _prepare_target(self, target):
         raise NotImplementedError
 
@@ -169,9 +167,10 @@ class Framework(ABC):
 
     def _train_batch(self, batch):
         inputs, target = self._prepare_batch(batch)
-        return self._train_step(inputs, target)
+        result = self._train_step(inputs, target)
+        self._synchronize_for_trace()
+        return result
 
-    @abstractmethod
     def _train_step(self, inputs, target):
         """Run the backend's forward pass, loss, and optimizer update."""
         raise NotImplementedError
@@ -184,9 +183,10 @@ class Framework(ABC):
 
     def _evaluate_batch(self, batch):
         inputs, target = self._prepare_batch(batch)
-        return self._eval_step(inputs, target)
+        result = self._eval_step(inputs, target)
+        self._synchronize_for_trace()
+        return result
 
-    @abstractmethod
     def _eval_step(self, inputs, target):
         """Run a forward/loss-only evaluation without changing model state."""
         raise NotImplementedError
@@ -195,9 +195,8 @@ class Framework(ABC):
     def compute(self, batch, epoch_number, step, computation_time):
         pass
 
-    @abstractmethod
     def evaluate(self, batch, epoch_number, step, computation_time):
-        pass
+        return self.evaluate_model(epoch_number, batch, computation_time)
 
     @dlp.log
     def get_loader(self, dataset_type=DatasetType.TRAIN):
@@ -205,9 +204,8 @@ class Framework(ABC):
             return self.reader_train
         return self.reader_valid
 
-    @abstractmethod
     def finalize(self):
-        pass
+        return None
 
     @abstractmethod
     def is_nativeio_available(self):

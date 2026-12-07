@@ -168,6 +168,26 @@ def test_tensorflow_trace_phase_events(monkeypatch):
     assert all(event[1] == "TFFramework" and event[3] > 0 for event in events)
 
 
+@pytest.mark.parametrize("has_gpu", [False, True])
+def test_tensorflow_trace_synchronizes_when_gpu_is_present(monkeypatch, has_gpu):
+    tf = pytest.importorskip("tensorflow")
+    _args()
+    from unittest.mock import Mock
+    from dlio_benchmark.framework.tf_framework import TFFramework
+
+    synchronize = Mock()
+    monkeypatch.setattr(
+        tf.config, "list_logical_devices",
+        lambda device_type: [object()] if device_type == "GPU" and has_gpu else [],
+    )
+    monkeypatch.setattr(tf.test.experimental, "sync_devices", synchronize)
+    framework = TFFramework.__new__(TFFramework)
+
+    framework._synchronize_for_trace()
+
+    assert synchronize.call_count == (1 if has_gpu else 0)
+
+
 @pytest.mark.parametrize("backend", ["torch", "tensorflow"])
 def test_default_and_missing_batch_keep_sleep_contract(monkeypatch, backend):
     _args()
@@ -183,6 +203,46 @@ def test_default_and_missing_batch_keep_sleep_contract(monkeypatch, backend):
     monkeypatch.setattr(base_module, "sleep", lambda duration: calls.append(duration))
     assert framework.compute(None, 1, 1, 0.25) is None
     assert calls == [0.25]
+    framework.finalize()
+
+
+def test_framework_preserves_legacy_simulated_subclass(monkeypatch):
+    _args()
+    from dlio_benchmark.framework import framework as base_module
+    from dlio_benchmark.framework.framework import Framework
+
+    class LegacyFramework(Framework):
+        def init_loader(self, format_type, epoch, data_loader=None):
+            pass
+
+        def get_type(self):
+            return None
+
+        def start_framework_profiler(self):
+            pass
+
+        def stop_framework_profiler(self):
+            pass
+
+        def trace_object(self, string, step, r):
+            return None
+
+        def compute(self, batch, epoch_number, step, computation_time):
+            return self.model(epoch_number, batch, computation_time)
+
+        def get_loader(self, dataset_type):
+            return None
+
+        def is_nativeio_available(self):
+            return False
+
+    calls = []
+    monkeypatch.setattr(base_module, "sleep", lambda duration: calls.append(duration))
+    framework = LegacyFramework()
+
+    assert framework.compute(None, 1, 1, 0.25) is None
+    assert framework.evaluate(None, 1, 1, 0.5) is None
+    assert calls == [0.25, 0.5]
     framework.finalize()
 
 
@@ -478,14 +538,17 @@ def test_synthetic_fetch_includes_delay_and_batch(monkeypatch):
     monkeypatch.setattr(module.dft_ai.dataloader.fetch, "start", lambda: events.append("fetch.start"))
     monkeypatch.setattr(module.dft_ai.dataloader.fetch, "stop", lambda: events.append("fetch.stop"))
     monkeypatch.setattr(module.dft_ai, "update", lambda **kwargs: events.append(("ai", kwargs)))
+    monkeypatch.setattr(module.dlp, "update", lambda **kwargs: events.append(("dlp", kwargs)))
 
     assert list(loader.next()) == [batch]
     assert events == [
         "fetch.start",
         ("sleep", 0.125),
         "getitem",
+        ("dlp", {"step": 1}),
         ("ai", {"step": 1}),
         "fetch.stop",
+        ("dlp", {"epoch": 2}),
         ("ai", {"epoch": 2}),
     ]
 
@@ -504,9 +567,10 @@ def test_synthetic_zero_batches_do_not_open_fetch(monkeypatch):
     monkeypatch.setattr(module.dft_ai.dataloader.fetch, "start", lambda: events.append("fetch.start"))
     monkeypatch.setattr(module.dft_ai.dataloader.fetch, "stop", lambda: events.append("fetch.stop"))
     monkeypatch.setattr(module.dft_ai, "update", lambda **kwargs: events.append(("ai", kwargs)))
+    monkeypatch.setattr(module.dlp, "update", lambda **kwargs: events.append(("dlp", kwargs)))
 
     assert list(loader.next()) == []
-    assert events == [("ai", {"epoch": 2})]
+    assert events == [("dlp", {"epoch": 2}), ("ai", {"epoch": 2})]
 
 
 @pytest.mark.parametrize("framework_type", list(FrameworkType))
