@@ -44,6 +44,7 @@ _EXT_MAP = {
 # Minimum read size to be considered a sample read (filters out metadata reads).
 # Small image formats (PNG/JPEG) can be <512 bytes; use 32 bytes as the floor.
 _MIN_SAMPLE_READ = 32  # bytes
+_ONE_SAMPLE_FILE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 
 @dataclass
@@ -53,6 +54,8 @@ class DLIOSchema:
     data_folder: ParameterEstimate[str] | None = None
     record_length: ParameterEstimate[int] | None = None
     record_length_stdev: ParameterEstimate[int] | None = None
+    record_dims: ParameterEstimate[list[int]] | None = None
+    record_element_type: ParameterEstimate[str] | None = None
     num_files_train: ParameterEstimate[int] | None = None
     num_samples_per_file: ParameterEstimate[int] | None = None
     # Reader
@@ -69,6 +72,9 @@ class DLIOSchema:
     # Checkpointing
     do_checkpoint: ParameterEstimate[bool] | None = None
     checkpoint_interval_epochs: ParameterEstimate[int] | None = None
+    # Provenance for source-specific semantics that inline confidence comments
+    # cannot express (for example host-only Chakra timing or CLI dataset data).
+    source_notes: list[str] = field(default_factory=list)
 
 
 def _confidence_from_count(n: int, cv: float = 0.0) -> Confidence:
@@ -136,7 +142,7 @@ class SchemaExtractor:
         app_events = [e for e in events if e.is_app()]
 
         self._extract_format(schema, open_events)
-        self._extract_record_length(schema, read_events)  # must run before file_inventory
+        self._extract_record_length(schema, read_events, open_events)  # must run before file_inventory
         self._extract_file_inventory(schema, open_events, read_events)
         self._extract_samples_per_file(schema, read_events, open_events)
         self._extract_batch_and_threads(schema, read_events, app_events)
@@ -220,8 +226,25 @@ class SchemaExtractor:
                     source=f"{n} unique fhashes with data-range read sizes (~{modal_size}B)"
                 )
 
-    def _extract_record_length(self, schema: DLIOSchema, reads: list[TraceEvent]) -> None:
-        sizes = [e.size for e in reads if e.size]
+    def _extract_record_length(self, schema: DLIOSchema, reads: list[TraceEvent],
+                               opens: list[TraceEvent] | None = None) -> None:
+        # Image files contain one sample, but decoders commonly issue several
+        # reads per open. Reconstruct bytes per open instead of treating the
+        # decoder's buffer size (often 4096) as the sample's record length.
+        open_counts = Counter(
+            ev.filename for ev in (opens or [])
+            if ev.filename and Path(ev.filename).suffix.lower() in _ONE_SAMPLE_FILE_EXTENSIONS
+        )
+        image_sizes = []
+        for filename, count in open_counts.items():
+            total_bytes = sum(
+                ev.size for ev in reads
+                if ev.filename == filename and ev.size and ev.size >= _MIN_SAMPLE_READ
+            )
+            if count and total_bytes >= _MIN_SAMPLE_READ:
+                image_sizes.append(total_bytes / count)
+
+        sizes = image_sizes or [e.size for e in reads if e.size]
         if not sizes:
             return
         mode_size, frac = _mode(sizes)
@@ -229,20 +252,37 @@ class SchemaExtractor:
         stdev = statistics.stdev(sizes) if len(sizes) > 1 else 0
         cv = stdev / mean if mean > 0 else 0
         conf = _confidence_from_count(len(sizes), cv)
+        if image_sizes:
+            value = int(round(statistics.median(sizes)))
+            source = f"median bytes per open across {len(sizes)} image files"
+        else:
+            value = int(mode_size)
+            source = f"mode of {len(sizes)} read sizes ({frac*100:.0f}% match)"
         schema.record_length = ParameterEstimate(
-            value=int(mode_size), confidence=conf,
-            source=f"mode of {len(sizes)} read sizes ({frac*100:.0f}% match)"
+            value=value, confidence=conf, source=source
         )
         schema.record_length_stdev = ParameterEstimate(
             value=int(stdev), confidence=conf,
-            source=f"stdev of read sizes (cv={cv:.2f})"
+            source=f"stdev of sample sizes (cv={cv:.2f})"
         )
 
     def _extract_samples_per_file(self, schema: DLIOSchema,
                                    reads: list[TraceEvent],
                                    opens: list[TraceEvent] | None = None) -> None:
-        # Primary path: count reads per file when filenames are available
+        image_files = {
+            ev.filename for ev in (opens or [])
+            if ev.filename and Path(ev.filename).suffix.lower() in _ONE_SAMPLE_FILE_EXTENSIONS
+        }
+        if image_files:
+            schema.num_samples_per_file = ParameterEstimate(
+                value=1, confidence=Confidence.HIGH,
+                source=f"one sample per image file ({len(image_files)} files)"
+            )
+            return
+
+        # Primary: count reads per file when filenames are available
         reads_per_file: dict[str, int] = defaultdict(int)
+
         for ev in reads:
             if ev.filename:
                 reads_per_file[ev.filename] += 1
@@ -385,14 +425,17 @@ class SchemaExtractor:
     def _extract_shuffle(self, schema: DLIOSchema, opens: list[TraceEvent], reads: list[TraceEvent]) -> None:
         # File shuffle: check if open order differs from sorted filename order
         opened_files = [ev.filename for ev in opens if ev.filename and Path(ev.filename).suffix.lower() in _EXT_MAP]
-        if len(opened_files) >= 3:
-            sorted_files = sorted(opened_files)
-            diffs = sum(1 for a, b in zip(opened_files, sorted_files) if a != b)
-            shuffled = diffs / len(opened_files) > 0.3
+        # Repeated epochs must not make sequential input look shuffled merely
+        # because all opens are compared against one globally sorted list.
+        first_open_order = list(dict.fromkeys(opened_files))
+        if len(first_open_order) >= 3:
+            sorted_files = sorted(first_open_order)
+            diffs = sum(1 for a, b in zip(first_open_order, sorted_files) if a != b)
+            shuffled = diffs / len(first_open_order) > 0.3
             schema.file_shuffle = ParameterEstimate(
                 value="seed" if shuffled else "off",
                 confidence=Confidence.MEDIUM,
-                source=f"{diffs}/{len(opened_files)} files opened out of sorted order"
+                source=f"{diffs}/{len(first_open_order)} files opened out of sorted order"
             )
 
         # Sample shuffle: check if read offsets within a single file are non-monotonic

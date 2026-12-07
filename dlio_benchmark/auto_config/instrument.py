@@ -64,6 +64,7 @@ _DFTRACER_LOG_FILE = "DFTRACER_LOG_FILE"
 _DFTRACER_DATA_DIR = "DFTRACER_DATA_DIR"
 _DFTRACER_INC_METADATA = "DFTRACER_INC_METADATA"
 _DFTRACER_INIT = "DFTRACER_INIT"
+_DFTRACER_ENABLE_AGGREGATION = "DFTRACER_ENABLE_AGGREGATION"
 
 
 class DFTracerInstrumenter:
@@ -84,6 +85,8 @@ class DFTracerInstrumenter:
         # dftracer 2.x: DFTRACER_INIT=0 disables auto-init so the Python API
         # or LD_PRELOAD handles it; set to 1 for LD_PRELOAD-only mode
         env[_DFTRACER_INIT] = "1"
+        # Auto-config needs complete events, not DFTracer's default aggregated rows.
+        env[_DFTRACER_ENABLE_AGGREGATION] = "0"
         return env
 
     def run(self, command: str) -> list[Path]:
@@ -306,6 +309,8 @@ class DLTrainingTracer:
 
     def initialize(self) -> None:
         """Initialize tracing. Call once before the training loop starts."""
+        # Complete events preserve the file-level and timing detail auto-config needs.
+        os.environ[_DFTRACER_ENABLE_AGGREGATION] = "0"
         if self._native_available():
             from dftracer.python import dftracer as PerfTrace, dft_fn as Profile
             self._Profile = Profile

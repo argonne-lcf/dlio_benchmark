@@ -790,6 +790,46 @@ The supported backends are ``python`` (never invokes native code), ``auto``
 ``--timing-event-map`` for a non-default event mapping and
 ``--dftracer-utils-executable`` when the executable is not on ``PATH``.
 
+Automatic configuration from Chakra
+-----------------------------------
+
+``analyze-chakra`` accepts a binary Chakra execution trace (``.et``) or the
+concatenated JSON objects emitted by ``chakra_jsonizer``. Binary traces require
+Chakra's Python bindings; JSON analysis needs no Chakra installation. Input is
+streamed/bounded to at most 250,000 nodes and 1 GiB by default, and analysis
+fails rather than silently truncating a larger trace.
+
+.. code-block:: console
+
+   python -m dlio_benchmark.auto_config analyze-chakra \
+       --trace traces/chakra_trace.0.et \
+       --data-folder ./data/chakra_npy --format npy \
+       --num-files-train 320 --num-samples-per-file 1 --epochs 1 \
+       --generate-data --allow-host-only-timing \
+       --name resnet50_chakra --output dlio_resnet50_chakra.yaml
+
+Filesystem ``STORAGE_NODE`` records use the same dataset extraction as the
+DFTracer analyzer. A compute-only trace cannot reveal the original folder,
+format, file count, encoded record sizes, preprocessing time, or epochs. Supply
+those facts explicitly; ``--generate-data`` creates a synthetic benchmark
+dataset and does not reconstruct the original encoded data.
+
+For supported PyTorch CNN traces, the first ``aten::conv2d``,
+``aten::convolution``, or ``aten::_convolution`` input in each ``ProfilerStep#``
+region supplies the modal batch and NPY/NPZ ``record_dims`` and element type.
+Other models require ``--batch-size`` and, where shape inference is unavailable,
+``--record-length``. Tensor bytes never replace an encoded JPEG or other file
+size obtained from storage or ``--record-length``.
+
+Computation timing is the sum of exclusive ``COMP_NODE`` durations within each
+``ProfilerStep#`` region. GPU nodes are used where present; regions without GPU
+nodes require ``--allow-host-only-timing``. These sums are not wall-clock step
+time when kernels overlap. Host-only values describe CPU host/launch activity
+and, in particular, are not GPU-accurate on GB10 traces without CUPTI kernels.
+
+This is an operator-run local CLI, not a tenant-facing service endpoint. Any
+future service integration must add tenant-specific input/output authorization.
+
 How to create a DLIO configuration YAML file
 =============================================
 Creating a YAML file for a workload is very straight forward. Most of the options are essentially the same with the actual workload, such as ``framework``, ``reader``, and many options in ``train``, ``evaluation``, such as ``epochs``. The main work involved is to find out the dataset information and the computation time. For the former, one can to check the original dataset to find out the number of files for training, how many samples per file, and the sample size, data format, etc. For the latter, one has to run the actual workload to find out the comptuation time per training step. One might have to add timing stamp before and after the training step. 

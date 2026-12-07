@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import numbers
+import re
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,11 @@ _REQUIRED_PARAMETERS = {
     "weibull": ("shape", "scale"),
 }
 _NON_NEGATIVE_PARAMETERS = {"stdev", "shape", "scale", "lam", "sigma"}
+# PyYAML implements YAML 1.1 and leaves exponent-only scalars such as "1e-06"
+# as strings, although dftracer-utils emits them for small floating-point values.
+_SCIENTIFIC_NUMBER = re.compile(
+    r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[eE][+-]?[0-9]+$"
+)
 
 
 class TimingBackendError(RuntimeError):
@@ -72,7 +78,10 @@ def _finite_number(
 ) -> float:
     full_name = f"{field_name}.{parameter}"
     value = mapping.get(parameter)
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+    scientific_string = (
+        isinstance(value, str) and _SCIENTIFIC_NUMBER.fullmatch(value) is not None
+    )
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) and not scientific_string:
         raise TimingBackendError(f"{full_name} must be a finite numeric value")
     try:
         numeric = float(value)
@@ -91,6 +100,7 @@ def _validate_normal_component(
     if "weight" not in component:
         raise TimingBackendError(f"{field_name}.weight is required")
     weight = _finite_number(component, "weight", field_name, non_negative=True)
+    component["weight"] = weight
     params = component.get("params")
     if not isinstance(params, dict):
         raise TimingBackendError(f"{field_name}.params must be a mapping")
@@ -101,7 +111,7 @@ def _validate_normal_component(
     for parameter in ("mean", "stdev"):
         if parameter not in params:
             raise TimingBackendError(f"{field_name}.params.{parameter} is required")
-        _finite_number(
+        params[parameter] = _finite_number(
             params,
             parameter,
             f"{field_name}.params",
@@ -150,7 +160,7 @@ def _validate_timing_mapping(mapping: Dict[str, Any], field_name: str) -> None:
         for parameter in _REQUIRED_PARAMETERS[distribution]:
             if parameter not in mapping:
                 raise TimingBackendError(f"{field_name}.{parameter} is required")
-            _finite_number(
+            mapping[parameter] = _finite_number(
                 mapping,
                 parameter,
                 field_name,
@@ -158,7 +168,9 @@ def _validate_timing_mapping(mapping: Dict[str, Any], field_name: str) -> None:
             )
 
     if "max_bound" in mapping:
-        _finite_number(mapping, "max_bound", field_name, non_negative=True)
+        mapping["max_bound"] = _finite_number(
+            mapping, "max_bound", field_name, non_negative=True
+        )
 
 
 def _run_dftracer_utils(

@@ -114,6 +114,26 @@ class TestParser:
         ts = [e.ts for e in events]
         assert ts == sorted(ts)
 
+    def test_dftracer_2_numeric_phases_and_file_hashes(self, tmp_path):
+        pfw = tmp_path / "trace.pfw"
+        _write_pfw(pfw, [
+            '{"name":"FH","cat":"dftracer","ph":4,"args":'
+            '{"name":"/data/train/sample_000.jpg","value":"abc123"}}',
+            '{"name":"open64","cat":"POSIX","ph":1,"ts":100,"dur":5,'
+            '"pid":1,"tid":1,"args":{"fhash":"abc123"}}',
+            '{"name":"read","cat":"POSIX","ph":1,"ts":110,"dur":50,'
+            '"pid":1,"tid":1,"args":{"fhash":"abc123","ret":45581}}',
+            '{"name":"batch","cat":"APP","ph":1,"ts":200,"dur":1000,'
+            '"pid":1,"tid":1,"args":{"epoch":0,"step":0}}',
+        ])
+
+        events = parse_traces([pfw])
+
+        assert [event.name for event in events] == ["open64", "read", "batch"]
+        assert events[0].filename == "/data/train/sample_000.jpg"
+        assert events[1].size == 45581
+        assert events[2].is_app()
+
     def test_gzip_trace_discovery_and_parsing(self, tmp_path):
         trace = tmp_path / "trace-0-of-1.pfw.gz"
         with gzip.open(trace, "wt") as fh:
@@ -139,6 +159,14 @@ class TestParser:
             data_roots=[str(tmp_path)], output_dir=str(tmp_path)
         )
         assert instrumenter.run("true") == [trace]
+
+    def test_instrumenter_disables_aggregation(self, tmp_path):
+        from dlio_benchmark.auto_config.instrument import DFTracerInstrumenter
+
+        instrumenter = DFTracerInstrumenter(
+            data_roots=[str(tmp_path)], output_dir=str(tmp_path)
+        )
+        assert instrumenter._env()["DFTRACER_ENABLE_AGGREGATION"] == "0"
 
     def test_instrumenter_discovers_json_fallback(self, monkeypatch, tmp_path):
         from dlio_benchmark.auto_config.instrument import DFTracerInstrumenter
@@ -183,6 +211,26 @@ class TestFormatDetection:
     def test_high_confidence_many_files(self):
         schema = self._schema(".npy", n=20)
         assert schema.format.confidence == Confidence.HIGH
+
+    def test_image_samples_use_file_size_not_chunked_read_count(self):
+        events = []
+        ts = 0
+        for _ in range(2):
+            for name in ("a.jpg", "b.jpg", "c.jpg"):
+                filename = f"/data/train/{name}"
+                events.append(_make_event("open64", "POSIX", ts, 1, filename=filename))
+                events.append(_make_event("read", "POSIX", ts + 1, 1,
+                                           filename=filename, size=4096))
+                events.append(_make_event("read", "POSIX", ts + 2, 1,
+                                           filename=filename, size=904))
+                ts += 100
+
+        schema = SchemaExtractor(data_roots=["/data"]).extract(events)
+
+        assert schema.num_files_train.value == 3
+        assert schema.num_samples_per_file.value == 1
+        assert schema.record_length.value == 5000
+        assert schema.file_shuffle.value == "off"
 
 
 # ---------------------------------------------------------------------------

@@ -21,8 +21,9 @@ CLI entry point for dlio_benchmark.auto_config.
 
 Sub-commands:
   run       -- instrument a workload and generate a DLIO config
-  analyze   -- parse existing .pfw traces and generate a DLIO config
-  validate  -- check that a DLIO config YAML is well-formed
+  analyze         -- parse existing .pfw traces and generate a DLIO config
+  analyze-chakra -- generate a config from Chakra .et or jsonizer .json
+  validate       -- check that a DLIO config YAML is well-formed
   compare   -- compare an original trace against a DLIO replay trace
 
 Examples:
@@ -119,6 +120,53 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     return _generate_config(args, events)
 
 
+def _cmd_analyze_chakra(args: argparse.Namespace) -> int:
+    from .chakra import (
+        ChakraConfigError,
+        ChakraDatasetSpec,
+        build_chakra_schema,
+        load_chakra_nodes,
+    )
+    from .generator import generate_yaml
+
+    dataset = ChakraDatasetSpec(
+        data_folder=args.data_folder,
+        format=args.format,
+        num_files_train=args.num_files_train,
+        num_samples_per_file=args.num_samples_per_file,
+        record_length=args.record_length,
+        record_length_stdev=args.record_length_stdev,
+    )
+    try:
+        nodes = load_chakra_nodes(args.trace)
+        schema = build_chakra_schema(
+            nodes,
+            dataset=dataset,
+            data_roots=args.data_roots,
+            batch_size=args.batch_size,
+            epochs=args.epochs,
+            allow_host_only_timing=args.allow_host_only_timing,
+            trace_name=str(args.trace),
+        )
+    except ChakraConfigError as exc:
+        logger.error("Chakra extraction failed: %s", exc)
+        return 1
+
+    if args.generate_data:
+        schema.source_notes.append(
+            "workflow.generate_data=True is an operator-selected synthetic "
+            "dataset choice, not a reconstruction of the original encoded data"
+        )
+    generate_yaml(
+        schema,
+        args.output,
+        workload_name=args.name,
+        generate_data=args.generate_data,
+    )
+    logger.info("Config written to %s", args.output)
+    return 0
+
+
 def _cmd_validate(args: argparse.Namespace) -> int:
     import yaml
 
@@ -206,10 +254,24 @@ def _add_timing_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be a positive integer")
+    return parsed
+
+
+def _nonnegative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer")
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python -m dlio_benchmark.auto_config",
-        description="Auto-generate DLIO configs from dftracer workload traces",
+        description="Auto-generate DLIO configs from dftracer or Chakra workload traces",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -233,6 +295,40 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--name", default="auto_generated", help="Workload name in config")
     _add_timing_arguments(analyze)
 
+    # -- analyze-chakra --
+    chakra = sub.add_parser(
+        "analyze-chakra",
+        help="Generate a DLIO config from a Chakra .et or jsonizer .json trace",
+        description="Local operator CLI for bounded Chakra trace analysis",
+    )
+    chakra.add_argument("--trace", required=True,
+                        help="Chakra .et or chakra_jsonizer .json trace")
+    chakra.add_argument("--data-roots", nargs="+", default=None, metavar="DIR",
+                        help="Dataset roots used to filter filesystem storage nodes")
+    chakra.add_argument("--output", default="dlio_auto.yaml", help="Output YAML path")
+    chakra.add_argument("--name", default="auto_generated", help="Workload name")
+    chakra.add_argument("--data-folder", default=None,
+                        help="Dataset folder when file I/O is absent or overridden")
+    chakra.add_argument("--format", default=None,
+                        choices=("jpeg", "png", "npy", "npz", "hdf5",
+                                 "tfrecord", "csv", "indexed_binary"),
+                        help="DLIO dataset format (explicit for storage-free traces)")
+    chakra.add_argument("--num-files-train", type=_positive_int, default=None)
+    chakra.add_argument("--num-samples-per-file", type=_positive_int, default=None)
+    chakra.add_argument("--record-length", type=_positive_int, default=None,
+                        metavar="BYTES",
+                        help="Encoded record size; inferred only for tensor NPY/NPZ")
+    chakra.add_argument("--record-length-stdev", type=_nonnegative_int, default=None,
+                        metavar="BYTES")
+    chakra.add_argument("--batch-size", type=_positive_int, default=None,
+                        help="Required for unsupported non-convolutional shape inference")
+    chakra.add_argument("--epochs", type=_positive_int, default=None,
+                        help="Training epochs (default 1 with LOW-confidence annotation)")
+    chakra.add_argument("--generate-data", action="store_true",
+                        help="Generate the explicitly selected synthetic NPY/NPZ dataset")
+    chakra.add_argument("--allow-host-only-timing", action="store_true",
+                        help="Allow host/launch sums where no GPU nodes exist; not GPU wall time")
+
     # -- validate --
     validate = sub.add_parser("validate", help="Validate a DLIO YAML config")
     validate.add_argument("--config", required=True, help="Path to DLIO YAML config")
@@ -255,6 +351,7 @@ def main() -> int:
     dispatch = {
         "run":      _cmd_run,
         "analyze":  _cmd_analyze,
+        "analyze-chakra": _cmd_analyze_chakra,
         "validate": _cmd_validate,
         "compare":  _cmd_compare,
     }

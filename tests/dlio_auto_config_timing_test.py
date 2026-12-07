@@ -485,6 +485,36 @@ def test_malformed_timing_mapping_fails_during_analysis(
     assert invalid_field in str(exc_info.value)
 
 
+def test_native_scientific_notation_is_normalized(monkeypatch, tmp_path):
+    document = """\
+train:
+  computation_time:
+    type: mixture
+    n_components: 2
+    components:
+      - weight: 5.5e-1
+        params:
+          type: normal
+          mean: 1.7816280154359182e-1
+          stdev: 1e-06
+      - weight: 4.5e-1
+        params:
+          type: normal
+          mean: 1.8209468638049975e-1
+          stdev: 1.854746239099595e-3
+    max_bound: 1.837632685905835e-1
+"""
+    _mock_success(monkeypatch, document)
+
+    result = timing.resolve_timing_overrides(tmp_path, backend="dftracer-utils")
+
+    computation = result.computation_time
+    assert computation["components"][0]["weight"] == 0.55
+    assert computation["components"][0]["params"]["stdev"] == 1e-6
+    assert computation["components"][1]["params"]["mean"] == 0.18209468638049975
+    assert computation["max_bound"] == 0.1837632685905835
+
+
 @pytest.mark.parametrize(
     "mapping",
     [

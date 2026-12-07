@@ -60,7 +60,7 @@ class TraceEvent:
         return self.cat in APP_CATS
 
 
-def _parse_line(line: str) -> TraceEvent | None:
+def _parse_line(line: str, file_hashes: dict[str, str] | None = None) -> TraceEvent | None:
     line = line.strip().rstrip(",")
     if not line or line in ("[", "]"):
         return None
@@ -72,19 +72,31 @@ def _parse_line(line: str) -> TraceEvent | None:
     # Preload traces can emit bare integers (timestamps/sizes) as top-level values
     if not isinstance(obj, dict):
         return None
-    # Skip metadata events (ph != "X")
-    if obj.get("ph") != "X":
-        return None
 
     args = obj.get("args", {})
+    phase = obj.get("ph")
+    # DFTracer 2.x records file hashes in numeric-phase FH metadata events.
+    # Populate the per-file dictionary before parsing the I/O events that use it.
+    if obj.get("name") == "FH" and phase in ("M", 4) and file_hashes is not None:
+        filename = args.get("name")
+        file_hash = args.get("value")
+        if filename and file_hash:
+            file_hashes[file_hash] = filename
 
-    # dftracer v0.0.dev1 preload traces store hashed identifiers instead of
-    # plaintext paths. Use fhash as a synthetic filename so fd-to-file
-    # grouping still works (open64 and read events share the same fhash).
+    # Legacy traces use the Chrome Trace "X" string; DFTracer 2.x uses numeric
+    # phase 1 for the same complete events. Other phases are metadata/aggregates.
+    if phase not in ("X", 1):
+        return None
+
+    # Preload traces can store hashed identifiers instead of plaintext paths.
+    # Resolve DFTracer 2.x hashes through FH metadata, retaining the synthetic
+    # filename fallback for older traces without that metadata.
+    hashed_filename = (file_hashes or {}).get(args.get("fhash"))
     filename = (
         args.get("filename")
         or args.get("path")
         or args.get("pathname")
+        or hashed_filename
         or (f"__fhash__{args['fhash']}" if "fhash" in args else None)
     )
     # Actual bytes read is in 'ret'; 'size' is the legacy field name.
@@ -124,9 +136,10 @@ def parse_traces(pfw_paths: list[Path], data_roots: list[str] | None = None) -> 
         # Support both plain .pfw and gzip-compressed .pfw.gz
         opener = gzip.open if path.suffix == ".gz" else open
         mode = "rt" if path.suffix == ".gz" else "r"
+        file_hashes: dict[str, str] = {}
         with opener(path, mode, errors="replace") as fh:
             for line in fh:
-                ev = _parse_line(line)
+                ev = _parse_line(line, file_hashes)
                 if ev is None:
                     continue
                 # Resolve real paths; leave synthetic __fhash__ filenames as-is
