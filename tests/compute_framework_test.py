@@ -486,9 +486,27 @@ def test_synthetic_fetch_includes_delay_and_batch(monkeypatch):
         "getitem",
         ("ai", {"step": 1}),
         "fetch.stop",
-        "fetch.start",
         ("ai", {"epoch": 2}),
     ]
+
+
+def test_synthetic_zero_batches_do_not_open_fetch(monkeypatch):
+    import logging
+    from types import SimpleNamespace
+    from dlio_benchmark.data_loader import synthetic_data_loader as module
+
+    loader = module.SyntheticDataLoader.__new__(module.SyntheticDataLoader)
+    loader._args = SimpleNamespace(my_rank=0, iter_time=0)
+    loader.logger = logging.getLogger("DLIO")
+    loader.num_batches = 0
+    loader.epoch_number = 1
+    events = []
+    monkeypatch.setattr(module.dft_ai.dataloader.fetch, "start", lambda: events.append("fetch.start"))
+    monkeypatch.setattr(module.dft_ai.dataloader.fetch, "stop", lambda: events.append("fetch.stop"))
+    monkeypatch.setattr(module.dft_ai, "update", lambda **kwargs: events.append(("ai", kwargs)))
+
+    assert list(loader.next()) == []
+    assert events == [("ai", {"epoch": 2})]
 
 
 @pytest.mark.parametrize("framework_type", list(FrameworkType))
