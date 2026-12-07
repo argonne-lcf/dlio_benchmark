@@ -14,7 +14,9 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 """
+import copy
 import time
+
 import torch
 
 from dlio_benchmark.common.constants import MODULE_DATA_LOADER
@@ -41,11 +43,12 @@ class LoadMemDataLoader(BaseDataLoader):
         self.logger.info(f"reader.iter_time={self._args.iter_time}")
         self._torch_loader = TorchDataLoader(format_type, dataset_type, epoch)
         self._preloaded_batches = []
+        self._preloaded = False
 
     @dlp.log
     def read(self, init=False):
         """Preload all data into memory using the PyTorch dataloader"""
-        if self._preloaded_batches:
+        if self._preloaded:
             # Already preloaded, no need to read again
             return
 
@@ -55,6 +58,7 @@ class LoadMemDataLoader(BaseDataLoader):
         pin_memory = self._args.pin_memory and torch.cuda.is_available()
         # Preload through the raw iterator so it emits no fetch iteration spans
         # and does not advance the TorchDataLoader epoch before training starts.
+        batches = []
         for batch in self._torch_loader.iter_batches():
             # Pin the batch for faster H2D transfer, but do NOT reshape.
             # The batch shape must stay identical to what the pytorch
@@ -72,9 +76,17 @@ class LoadMemDataLoader(BaseDataLoader):
                     batch = type(batch)(*pinned)
                 else:
                     batch = type(batch)(pinned)
+            elif isinstance(batch, dict):
+                pinned = copy.copy(batch)
+                for key, value in batch.items():
+                    if pin_memory and isinstance(value, torch.Tensor) and not value.is_pinned():
+                        pinned[key] = value.pin_memory()
+                batch = pinned
 
-            self._preloaded_batches.append(batch)
+            batches.append(batch)
 
+        self._preloaded_batches = batches
+        self._preloaded = True
         if self._args.my_rank == 0:
             self.logger.info(f"Preloaded {len(self._preloaded_batches)} batches into memory")
 
@@ -82,7 +94,7 @@ class LoadMemDataLoader(BaseDataLoader):
     def next(self):
         """Yield batches from preloaded data"""
         super().next()
-        if not self._preloaded_batches:
+        if not self._preloaded:
             self.read(True)
 
         if not self._preloaded_batches:

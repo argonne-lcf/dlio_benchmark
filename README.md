@@ -62,11 +62,13 @@ Use one hardware extra per environment. Your GPU and driver must support the
 selected CUDA or ROCm version. If the corresponding PyTorch packages are
 already installed, the second step can be used on its own.
 
-The base install retains the original unpinned PyTorch dependencies. DALI is
-selected by the CUDA extra only. `requirements.txt` retains the original
-dependency list and indexes from `main`; after selecting the wheel with the
-first command, use the matching extra for your hardware. For a CPU test
-environment, install with `'.[cpu,test]'`.
+The base install retains the original unpinned PyTorch dependencies and no
+longer includes DALI; select it with the `cuda` extra. `requirements.txt`
+retains the original dependency list and indexes from `main`, including its
+legacy `nvidia-dali-cuda110>=1.34.0` requirement, so installing that file still
+requests DALI independently of the package extra. After selecting the wheel
+with the first command, use the matching extra for your hardware. For a CPU
+test environment, install with `'.[cpu,test]'`.
 
 ## Container
 ```bash

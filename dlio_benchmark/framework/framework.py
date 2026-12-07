@@ -77,7 +77,17 @@ class Framework(ABC):
     def trace_object(self, string, step, r):
         pass
 
-    def model(self, epoch, batch, computation_time):
+    def model(self, *args):
+        if len(args) == 2:
+            # main-era bound call: self.model(batch, computation_time)
+            batch, computation_time = args
+        elif len(args) == 3:
+            _, batch, computation_time = args
+        else:
+            raise TypeError(
+                "model expects (batch, computation_time) or "
+                "(epoch, batch, computation_time)"
+            )
         if self._model is None or batch is None:
             sleep(computation_time)
             return None
@@ -196,7 +206,7 @@ class Framework(ABC):
         pass
 
     def evaluate(self, batch, epoch_number, step, computation_time):
-        return self.evaluate_model(epoch_number, batch, computation_time)
+        return self.compute(batch, epoch_number, step, computation_time)
 
     @dlp.log
     def get_loader(self, dataset_type=DatasetType.TRAIN):

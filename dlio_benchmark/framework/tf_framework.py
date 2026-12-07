@@ -129,10 +129,15 @@ class TFFramework(Framework):
 
     @dft_ai.compute
     def compute(self, batch, epoch_number, step, computation_time):
-        return self.model(epoch_number, batch, computation_time)
+        return self.model(batch, computation_time)
+
+    def evaluate(self, batch, epoch_number, step, computation_time):
+        if self._model is None or batch is None:
+            return self.compute(batch, epoch_number, step, computation_time)
+        return self._evaluate_native(epoch_number, batch, computation_time)
 
     @dft_ai.compute
-    def evaluate(self, batch, epoch_number, step, computation_time):
+    def _evaluate_native(self, epoch_number, batch, computation_time):
         return self.evaluate_model(epoch_number, batch, computation_time)
 
     @classmethod

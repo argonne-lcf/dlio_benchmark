@@ -212,6 +212,10 @@ def test_framework_preserves_legacy_simulated_subclass(monkeypatch):
     from dlio_benchmark.framework.framework import Framework
 
     class LegacyFramework(Framework):
+        def __init__(self):
+            super().__init__()
+            self.compute_calls = []
+
         def init_loader(self, format_type, epoch, data_loader=None):
             pass
 
@@ -228,7 +232,8 @@ def test_framework_preserves_legacy_simulated_subclass(monkeypatch):
             return None
 
         def compute(self, batch, epoch_number, step, computation_time):
-            return self.model(epoch_number, batch, computation_time)
+            self.compute_calls.append((batch, epoch_number, step, computation_time))
+            return self.model(batch, computation_time)
 
         def get_loader(self, dataset_type):
             return None
@@ -241,9 +246,65 @@ def test_framework_preserves_legacy_simulated_subclass(monkeypatch):
     framework = LegacyFramework()
 
     assert framework.compute(None, 1, 1, 0.25) is None
-    assert framework.evaluate(None, 1, 1, 0.5) is None
+    assert framework.evaluate(None, 1, 2, 0.5) is None
     assert calls == [0.25, 0.5]
+    assert framework.compute_calls == [(None, 1, 1, 0.25), (None, 1, 2, 0.5)]
     framework.finalize()
+
+
+@pytest.mark.parametrize("backend", ["torch", "tensorflow"])
+def test_native_compute_accepts_legacy_model_override(monkeypatch, backend):
+    import logging
+    from types import SimpleNamespace
+
+    _args()
+    from dlio_benchmark.framework import framework as base_module
+    if backend == "torch":
+        from dlio_benchmark.framework.torch_framework import TorchFramework as framework_type
+    else:
+        from dlio_benchmark.framework.tf_framework import TFFramework as framework_type
+
+    class LegacyModelOverride(framework_type):
+        def model(self, batch, computation_time):
+            return batch, computation_time
+
+    framework = LegacyModelOverride.__new__(LegacyModelOverride)
+    framework.args = SimpleNamespace(logger=logging.getLogger("DLIO"))
+    framework._model = None
+    monkeypatch.setattr(
+        base_module, "sleep", lambda duration: pytest.fail("legacy override was bypassed")
+    )
+    batch = object()
+
+    assert framework.compute(batch, 1, 1, 0.25) == (batch, 0.25)
+    assert framework.evaluate(batch, 1, 2, 0.5) == (batch, 0.5)
+
+
+@pytest.mark.parametrize("backend", ["torch", "tensorflow"])
+def test_native_evaluation_accepts_legacy_compute_override(monkeypatch, backend):
+    import logging
+    from types import SimpleNamespace
+
+    _args()
+    from dlio_benchmark.framework import framework as base_module
+    if backend == "torch":
+        from dlio_benchmark.framework.torch_framework import TorchFramework as framework_type
+    else:
+        from dlio_benchmark.framework.tf_framework import TFFramework as framework_type
+
+    class LegacyComputeOverride(framework_type):
+        def compute(self, batch, epoch_number, step, computation_time):
+            return batch, epoch_number, step, computation_time
+
+    framework = LegacyComputeOverride.__new__(LegacyComputeOverride)
+    framework.args = SimpleNamespace(logger=logging.getLogger("DLIO"))
+    framework._model = None
+    monkeypatch.setattr(
+        base_module, "sleep", lambda duration: pytest.fail("legacy override was bypassed")
+    )
+    batch = object()
+
+    assert framework.evaluate(batch, 1, 2, 0.5) == (batch, 1, 2, 0.5)
 
 
 def test_cpu_synthetic_loader_yields_local_batches(monkeypatch):
