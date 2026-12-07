@@ -16,6 +16,7 @@
 """
 
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from typing import Any, Optional, Tuple
 
 from dlio_benchmark.common.constants import MODULE_AI_FRAMEWORK
@@ -23,7 +24,7 @@ from dlio_benchmark.common.enumerations import DatasetType, Model
 from dlio_benchmark.data_loader.data_loader_factory import DataLoaderFactory
 from dlio_benchmark.storage.storage_factory import StorageFactory
 from dlio_benchmark.utils.config import ConfigArguments
-from dlio_benchmark.utils.utility import Profile, sleep
+from dlio_benchmark.utils.utility import DFTRACER_ENABLE, Profile, sleep
 
 dlp = Profile(MODULE_AI_FRAMEWORK)
 
@@ -139,6 +140,32 @@ class Framework(ABC):
     @abstractmethod
     def _prepare_target(self, target):
         raise NotImplementedError
+
+    def _synchronize_for_trace(self):
+        """Wait for outstanding device work before taking a phase timestamp."""
+        pass
+
+    @contextmanager
+    def _trace_phase(self, name):
+        """Time a training phase, with backend-specific device synchronization."""
+        if not DFTRACER_ENABLE:
+            yield
+            return
+
+        from dftracer.python.ai_common import dftracer as tracer
+
+        trace = tracer.get_instance()
+        self._synchronize_for_trace()
+        started = trace.get_time()
+        yield
+        self._synchronize_for_trace()
+        ended = trace.get_time()
+        trace.log_event(
+            name,
+            type(self).__name__,
+            int(started),
+            int(ended - started),
+        )
 
     def _train_batch(self, batch):
         inputs, target = self._prepare_batch(batch)

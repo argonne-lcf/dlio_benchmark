@@ -157,45 +157,21 @@ class TorchFramework(Framework):
     def _prepare_target(self, target):
         return self._as_tensor(target).to(self.device).long()
 
+    def _synchronize_for_trace(self):
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+
     def _train_step(self, inputs, target):
         self._optimizer.zero_grad(set_to_none=True)
 
-        if DFTRACER_ENABLE:
-            from dftracer.python.ai_common import dftracer as tracer
+        with self._trace_phase("forward_pass"):
+            prediction = self._model(inputs)
+            loss = self._loss_function(prediction, target)
 
-            trace = tracer.get_instance()
-            if self.device.type == "cuda":
-                torch.cuda.synchronize(self.device)
-            started = trace.get_time()
+        with self._trace_phase("backward_pass"):
+            loss.backward()
+            self._optimizer.step()
 
-        prediction = self._model(inputs)
-        loss = self._loss_function(prediction, target)
-
-        if DFTRACER_ENABLE:
-            if self.device.type == "cuda":
-                torch.cuda.synchronize(self.device)
-            ended = trace.get_time()
-            trace.log_event(
-                "forward_pass",
-                "TorchFramework",
-                int(started),
-                int(ended - started),
-            )
-            backward_started = trace.get_time()
-
-        loss.backward()
-        self._optimizer.step()
-
-        if DFTRACER_ENABLE:
-            if self.device.type == "cuda":
-                torch.cuda.synchronize(self.device)
-            backward_ended = trace.get_time()
-            trace.log_event(
-                "backward_pass",
-                "TorchFramework",
-                int(backward_started),
-                int(backward_ended - backward_started),
-            )
         return prediction, loss
 
     def _eval_step(self, inputs, target):

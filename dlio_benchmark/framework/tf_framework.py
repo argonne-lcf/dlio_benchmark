@@ -157,23 +157,25 @@ class TFFramework(Framework):
 
     def _train_step(self, inputs, target):
         with tf.GradientTape() as tape:
-            prediction = self._model(inputs, training=True)
-            loss = self._loss_function(target, prediction)
+            with self._trace_phase("forward_pass"):
+                prediction = self._model(inputs, training=True)
+                loss = self._loss_function(target, prediction)
 
-        gradients = tape.gradient(loss, self._model.trainable_variables)
-        gradients_and_variables = [
-            (gradient, variable)
-            for gradient, variable in zip(
-                gradients, self._model.trainable_variables
-            )
-            if gradient is not None
-        ]
-        if gradients_and_variables:
-            self._optimizer.apply_gradients(gradients_and_variables)
-        else:
-            self.args.logger.warning(
-                "No TensorFlow gradients were produced; optimizer step skipped"
-            )
+        with self._trace_phase("backward_pass"):
+            gradients = tape.gradient(loss, self._model.trainable_variables)
+            gradients_and_variables = [
+                (gradient, variable)
+                for gradient, variable in zip(
+                    gradients, self._model.trainable_variables
+                )
+                if gradient is not None
+            ]
+            if gradients_and_variables:
+                self._optimizer.apply_gradients(gradients_and_variables)
+            else:
+                self.args.logger.warning(
+                    "No TensorFlow gradients were produced; optimizer step skipped"
+                )
         return prediction, loss
 
     def _eval_step(self, inputs, target):

@@ -53,7 +53,9 @@ class LoadMemDataLoader(BaseDataLoader):
 
         self.logger.info("Preloading data")
         pin_memory = self._args.pin_memory and torch.cuda.is_available()
-        for batch in self._torch_loader.next():
+        # Preload through the raw iterator so it emits no fetch iteration spans
+        # and does not advance the TorchDataLoader epoch before training starts.
+        for batch in self._torch_loader.iter_batches():
             # Pin the batch for faster H2D transfer, but do NOT reshape.
             # The batch shape must stay identical to what the pytorch
             # DataLoader yields so that all three loader modes feed the

@@ -23,13 +23,14 @@ def loader(monkeypatch):
 
 
 def test_next_warns_when_preloading_produces_no_batches(loader, caplog):
-    loader._torch_loader.next.return_value = iter(())
+    loader._torch_loader.iter_batches.return_value = iter(())
 
     with caplog.at_level(logging.WARNING, logger="DLIO"):
         assert list(loader.next()) == []
 
     loader._torch_loader.read.assert_called_once_with()
-    loader._torch_loader.next.assert_called_once_with()
+    loader._torch_loader.iter_batches.assert_called_once_with()
+    loader._torch_loader.next.assert_not_called()
     assert caplog.record_tuples == [
         ("DLIO", logging.WARNING, "No preloaded batches are available for iteration.")
     ]
@@ -41,7 +42,7 @@ def test_next_yields_batches_without_warning(loader, caplog, already_preloaded):
     if already_preloaded:
         loader._preloaded_batches = batches.copy()
     else:
-        loader._torch_loader.next.return_value = iter(batches)
+        loader._torch_loader.iter_batches.return_value = iter(batches)
 
     with caplog.at_level(logging.WARNING, logger="DLIO"):
         for _ in range(2):
@@ -52,10 +53,32 @@ def test_next_yields_batches_without_warning(loader, caplog, already_preloaded):
     assert caplog.record_tuples == []
     if already_preloaded:
         loader._torch_loader.read.assert_not_called()
+        loader._torch_loader.iter_batches.assert_not_called()
         loader._torch_loader.next.assert_not_called()
     else:
         loader._torch_loader.read.assert_called_once_with()
-        loader._torch_loader.next.assert_called_once_with()
+        loader._torch_loader.iter_batches.assert_called_once_with()
+        loader._torch_loader.next.assert_not_called()
+
+
+def test_read_preloads_without_pipeline_trace_updates(loader):
+    batches = [torch.zeros((2, 3)), torch.ones((2, 3))]
+    events = []
+
+    def traced_next():
+        for step, batch in enumerate(batches, start=1):
+            events.append(("step", step))
+            yield batch
+        events.append(("epoch", 2))
+
+    loader._torch_loader.next.side_effect = traced_next
+    loader._torch_loader.iter_batches.return_value = iter(batches)
+
+    loader.read()
+
+    assert loader._preloaded_batches == batches
+    assert events == []
+    loader._torch_loader.next.assert_not_called()
 
 
 def test_next_includes_serving_delay_inside_fetch_events(loader, monkeypatch):
@@ -94,7 +117,7 @@ def test_next_includes_serving_delay_inside_fetch_events(loader, monkeypatch):
 def test_read_respects_configured_pin_memory(loader, monkeypatch, pin_memory):
     batches = [torch.zeros((2, 3)), torch.ones((2, 3))]
     loader._args.pin_memory = pin_memory
-    loader._torch_loader.next.return_value = iter(batches)
+    loader._torch_loader.iter_batches.return_value = iter(batches)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.Tensor, "is_pinned", lambda tensor: False)
     pin_calls = []
@@ -116,7 +139,7 @@ def test_read_preserves_namedtuple_batches(loader, monkeypatch, pin_memory):
     batch_type = namedtuple("Batch", ["inputs", "targets"])
     batch = batch_type(torch.zeros((2, 3)), torch.ones(2, dtype=torch.int64))
     loader._args.pin_memory = pin_memory
-    loader._torch_loader.next.return_value = iter([batch])
+    loader._torch_loader.iter_batches.return_value = iter([batch])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.Tensor, "is_pinned", lambda tensor: False)
     pin_calls = []

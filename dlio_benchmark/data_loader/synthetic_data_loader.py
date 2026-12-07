@@ -82,8 +82,8 @@ class SyntheticDataLoader(BaseDataLoader):
         while step <= self.num_batches:
             time.sleep(self._args.iter_time)
             batch = self.getitem()
-            dft_ai.dataloader.fetch.stop()
             dft_ai.update(step=step)
+            dft_ai.dataloader.fetch.stop()
             step += 1
             yield batch
             dft_ai.dataloader.fetch.start()

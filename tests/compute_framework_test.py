@@ -24,6 +24,19 @@ def _args():
     return ConfigArguments.get_instance()
 
 
+class _FakeTracer:
+    def __init__(self, events):
+        self.events = events
+        self.tick = 0
+
+    def get_time(self):
+        self.tick += 100
+        return self.tick
+
+    def log_event(self, name, category, start, duration):
+        self.events.append((name, category, start, duration))
+
+
 @pytest.mark.parametrize("framework", list(FrameworkType))
 @pytest.mark.parametrize("model_type", [Model.DEFAULT, Model.SLEEP])
 def test_factory_non_model_modes_return_none(framework, model_type):
@@ -121,6 +134,38 @@ def test_tensorflow_forward_backward_and_optimizer(monkeypatch):
     assert float(loss) > 0
     assert np.array_equal(model.trainable_variables[0].numpy(), before_eval)
     framework.finalize()
+
+
+def test_tensorflow_trace_phase_events(monkeypatch):
+    tf = pytest.importorskip("tensorflow")
+    args = _args()
+    from dlio_benchmark.framework import framework as base_module
+    from dlio_benchmark.framework import tf_framework as module
+    from dftracer.python.ai_common import dftracer as tracer
+
+    events = []
+    monkeypatch.setattr(base_module, "DFTRACER_ENABLE", True)
+    monkeypatch.setattr(tracer, "get_instance", lambda: _FakeTracer(events))
+    model = tf.keras.Sequential([
+        tf.keras.Input(shape=(3,)),
+        tf.keras.layers.Dense(2),
+    ])
+    framework = module.TFFramework.__new__(module.TFFramework)
+    framework.args = args
+    framework._model = model
+    framework._optimizer = tf.keras.optimizers.SGD(learning_rate=0.1)
+    framework._loss_function = tf.keras.losses.SparseCategoricalCrossentropy(
+        from_logits=True
+    )
+    monkeypatch.setattr(
+        framework, "_prepare_batch",
+        lambda batch: (tf.ones((4, 3)), tf.zeros((4,), dtype=tf.int32)),
+    )
+
+    framework._train_batch(None)
+
+    assert [event[0] for event in events] == ["forward_pass", "backward_pass"]
+    assert all(event[1] == "TFFramework" and event[3] > 0 for event in events)
 
 
 @pytest.mark.parametrize("backend", ["torch", "tensorflow"])
@@ -222,6 +267,7 @@ def test_load_mem_matches_actual_torch_loader_on_cpu(monkeypatch):
 def test_torch_trace_backend_and_phase_events(monkeypatch):
     torch = pytest.importorskip("torch")
     args = _args()
+    from dlio_benchmark.framework import framework as base_module
     from dlio_benchmark.framework import torch_framework as module
     from dftracer.python.ai_common import dftracer as tracer
     from importlib import import_module
@@ -230,6 +276,7 @@ def test_torch_trace_backend_and_phase_events(monkeypatch):
     backend_calls = []
     compiled = []
     backend = object()
+    monkeypatch.setattr(base_module, "DFTRACER_ENABLE", True)
     monkeypatch.setattr(module, "DFTRACER_ENABLE", True)
     monkeypatch.setattr(dynamo, "create_backend", lambda **kw: backend_calls.append(kw) or backend)
     monkeypatch.setattr(torch, "compile", lambda model, backend: compiled.append(backend) or model)
@@ -240,15 +287,7 @@ def test_torch_trace_backend_and_phase_events(monkeypatch):
     assert backend_calls == [{"name": "TorchFramework", "enable": True, "autograd": True}]
 
     events = []
-    class FakeTracer:
-        tick = 0
-        def get_time(self):
-            self.tick += 100
-            return self.tick
-        def log_event(self, name, category, start, duration):
-            events.append((name, category, start, duration))
-
-    monkeypatch.setattr(tracer, "get_instance", lambda: FakeTracer())
+    monkeypatch.setattr(tracer, "get_instance", lambda: _FakeTracer(events))
     framework = module.TorchFramework.__new__(module.TorchFramework)
     framework.args = args
     framework.device = torch.device("cpu")
@@ -263,6 +302,39 @@ def test_torch_trace_backend_and_phase_events(monkeypatch):
     assert [event[0] for event in events] == ["forward_pass", "backward_pass"]
     assert all(event[1] == "TorchFramework" and event[3] > 0 for event in events)
 
+
+def test_torch_phase_events_synchronize_cuda(monkeypatch):
+    torch = pytest.importorskip("torch")
+    args = _args()
+    from unittest.mock import Mock
+    from dlio_benchmark.framework import framework as base_module
+    from dlio_benchmark.framework import torch_framework as module
+    from dftracer.python.ai_common import dftracer as tracer
+
+    events = []
+    synchronize = Mock()
+    monkeypatch.setattr(base_module, "DFTRACER_ENABLE", True)
+    monkeypatch.setattr(module, "DFTRACER_ENABLE", True)
+    monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
+    monkeypatch.setattr(tracer, "get_instance", lambda: _FakeTracer(events))
+
+    model = torch.nn.Linear(3, 2)
+    framework = module.TorchFramework.__new__(module.TorchFramework)
+    framework.args = args
+    framework.device = torch.device("cuda", 0)
+    framework._model = model
+    framework._optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    framework._loss_function = torch.nn.CrossEntropyLoss()
+    monkeypatch.setattr(
+        framework, "_prepare_batch",
+        lambda batch: (torch.ones((4, 3)), torch.zeros(4, dtype=torch.long)),
+    )
+
+    framework._train_batch(None)
+
+    assert [event[0] for event in events] == ["forward_pass", "backward_pass"]
+    synchronize.assert_called()
+    assert all(call.args == (framework.device,) for call in synchronize.call_args_list)
 
 
 def test_unknown_native_model_is_rejected_but_legacy_name_sleeps():
@@ -412,8 +484,8 @@ def test_synthetic_fetch_includes_delay_and_batch(monkeypatch):
         "fetch.start",
         ("sleep", 0.125),
         "getitem",
-        "fetch.stop",
         ("ai", {"step": 1}),
+        "fetch.stop",
         "fetch.start",
         ("ai", {"epoch": 2}),
     ]
