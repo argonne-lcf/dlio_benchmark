@@ -296,7 +296,34 @@ def get_trace_name(output_folder, use_pid=False):
         val = f"-{os.getpid()}"
     return f"{output_folder}/trace-{DLIOMPI.get_instance().rank()}-of-{DLIOMPI.get_instance().size()}{val}.pfw"
         
+def _sample_normal_mixture(config):
+    components = config.get("components")
+    if not isinstance(components, list) or not components:
+        raise ValueError("mixture requires a non-empty components list")
+    n_components = int(config.get("n_components", len(components)))
+    if n_components != len(components):
+        raise ValueError("n_components must match the components list length")
+
+    weights = np.asarray([component["weight"] for component in components], dtype=float)
+    if (not np.all(np.isfinite(weights)) or np.any(weights < 0.0)
+            or weights.sum() <= 0.0):
+        raise ValueError("mixture weights must be finite, non-negative, and sum above zero")
+    weights = weights / weights.sum()
+
+    index = int(np.random.choice(len(components), p=weights))
+    params = components[index].get("params", {})
+    if params.get("type", "normal") != "normal":
+        raise ValueError("only normal components are supported in a mixture")
+    return np.random.normal(params["mean"], params["stdev"])
+
+
 def sleep(config):
+    max_bound = None
+    if isinstance(config, dict) and "max_bound" in config:
+        max_bound = float(config["max_bound"])
+        if not np.isfinite(max_bound) or max_bound < 0.0:
+            raise ValueError("max_bound must be finite and non-negative")
+
     sleep_time = 0.0
     if isinstance(config, dict) and len(config) > 0:
         if "type" in config:
@@ -308,6 +335,12 @@ def sleep(config):
                 sleep_time = np.random.gamma(config["shape"], config["scale"])
             elif config["type"] == "exponential":
                 sleep_time = np.random.exponential(config["scale"])
+            elif config["type"] == "lognormal":
+                sleep_time = np.random.lognormal(config["mean"], config["sigma"])
+            elif config["type"] == "weibull":
+                sleep_time = config["scale"] * np.random.weibull(config["shape"])
+            elif config["type"] == "mixture":
+                sleep_time = _sample_normal_mixture(config)
             elif config["type"] == "poisson":
                 sleep_time = np.random.poisson(config["lam"])
         else:
@@ -319,6 +352,8 @@ def sleep(config):
     elif isinstance(config, (int, float)):
         sleep_time = config
     sleep_time = abs(sleep_time)
+    if max_bound is not None:
+        sleep_time = min(sleep_time, max_bound)
     if sleep_time > 0.0:
         base_sleep(sleep_time)
     return sleep_time
