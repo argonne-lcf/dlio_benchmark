@@ -479,6 +479,26 @@ class ConfigArguments:
             self.num_files_train = len(file_list_train)
             self.total_samples_train = self.num_samples_per_file * len(self.file_list_train)
             self.total_samples_eval = self.num_samples_per_file * len(self.file_list_eval)
+            # _train() expects the same number of steps per epoch on every rank:
+            # the ranks meet at a barrier in every step. If the samples do not
+            # divide evenly, one rank runs fewer steps and the others wait at
+            # the barrier forever (the PyTorch DataLoader, for one, drops a last
+            # partial batch). So the samples that do not fill a whole step on
+            # every rank are left out here, at the source, and it does not
+            # matter what a data loader does with a partial batch. The unit is
+            # samples, not files: a file can hold many samples.
+            samples_per_step_train = self.batch_size * self.comm_size
+            aligned_samples_train = (self.total_samples_train // samples_per_step_train) * samples_per_step_train
+            if self.total_samples_train != aligned_samples_train:
+                if self.my_rank == 0:
+                    self.logger.warning(f"Trimming number of training samples ({self.total_samples_train} -> {aligned_samples_train}) to have equal number of train steps for all ranks")
+                self.total_samples_train = aligned_samples_train
+            samples_per_step_eval = self.batch_size_eval * self.comm_size
+            aligned_samples_eval = (self.total_samples_eval // samples_per_step_eval) * samples_per_step_eval
+            if self.total_samples_eval != aligned_samples_eval:
+                if self.my_rank == 0:
+                    self.logger.warning(f"Trimming number of evaluation samples ({self.total_samples_eval} -> {aligned_samples_eval}) to have equal number of eval steps for all ranks")
+                self.total_samples_eval = aligned_samples_eval
             self.train_sample_index_sum = self.total_samples_train * (self.total_samples_train - 1) // 2
             self.eval_sample_index_sum = self.total_samples_eval * (self.total_samples_eval - 1) // 2
             self.required_samples = self.comm_size * self.batch_size
@@ -632,7 +652,13 @@ class ConfigArguments:
 
     @dlp.log
     def reconfigure(self, epoch_number):
-        if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
+        # Both samplers map samples to files through these lists, so the index
+        # sampler needs them shuffled as well. Every rank seeds the same way and
+        # so permutes the lists alike; with the index sampler each rank then
+        # reads its own block of the shuffled list. The PyTorch loader builds
+        # its readers before the first epoch and keeps the file order of that
+        # epoch.
+        if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
             if self.file_shuffle is not Shuffle.OFF:
                 if self.seed_change_epoch:
                     np.random.seed(self.seed + epoch_number)
@@ -981,7 +1007,12 @@ def LoadConfig(args, config):
         if 'prefetch_size' in reader:
             args.prefetch_size = reader['prefetch_size']
         if 'file_shuffle' in reader:
-            args.file_shuffle = reader['file_shuffle']
+            # bare `off` and `on` in YAML are read as booleans
+            file_shuffle = reader['file_shuffle']
+            if isinstance(file_shuffle, bool):
+                args.file_shuffle = Shuffle.SEED if file_shuffle else Shuffle.OFF
+            else:
+                args.file_shuffle = Shuffle(file_shuffle)
         if 'file_access' in reader:
             args.file_access = FileAccess(reader['file_access'])
         if 'shuffle_size' in reader:

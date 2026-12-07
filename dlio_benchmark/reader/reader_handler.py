@@ -87,7 +87,7 @@ class FormatReader(ABC):
             image_processed += 1
             is_last = 0 if image_processed < total_images else 1
             if is_last:
-                while len(batch) is not self.batch_size:
+                while len(batch) != self.batch_size:
                     batch.append(self._args.resized_image)
             dft_ai.data.item.stop()
             if len(batch) == self.batch_size:
@@ -106,7 +106,7 @@ class FormatReader(ABC):
     def read_index(self, global_sample_idx, step):
         self.step = step
         self.image_idx = global_sample_idx
-        self.logger.debug(f"{self.global_index_map}")
+        self.logger.debug("%s", self.global_index_map)
         filename, sample_index = self.global_index_map[global_sample_idx]
         self.logger.debug(f"{utcnow()} read_index {filename}, {sample_index}")
         FormatReader.read_images += 1

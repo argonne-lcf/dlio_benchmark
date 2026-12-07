@@ -91,6 +91,18 @@ jobs:
           source ${VENV_PATH}/bin/activate
           pytest tests/dlio_dataset_dimension_test.py -n 4 -v
           rm -rf outputs
+      - name: test_sampler_shuffle
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_sampler_shuffle_test.py -v
+      - name: test_reader_batch_padding
+        run: |
+          source ${VENV_PATH}/bin/activate
+          pytest tests/dlio_reader_padding_test.py -v
+      - name: test_file_shuffle
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_file_shuffle_test.py -v
       - name: test_checkpoint_epoch
         run: |
           source ${VENV_PATH}/bin/activate
@@ -212,6 +224,16 @@ jobs:
           mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_deadlock[npz-tensorflow-tensorflow-24-4]" -v
           mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_deadlock[npz-tensorflow-tensorflow-25-4]" -v
           mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_deadlock[npz-tensorflow-tensorflow-145-16]" -v
+          rm -rf data
+      - name: test_uneven_samples_multi_sample_files
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[indexed_binary-pytorch-pytorch-2-64-8]" -v
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[indexed_binary-pytorch-pytorch-25-6-4]" -v
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[indexed_binary-pytorch-pytorch-13-50-8]" -v
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[indexed_binary-tensorflow-tensorflow-25-6-4]" -v
+          mpirun -np 3 --oversubscribe pytest -k "test_uneven_samples_multi_sample_files[tfrecord-tensorflow-tensorflow-5-3-5]" -v
+          pytest -k "test_tfrecord_shards_preserve_record_ids" -v
           rm -rf data
       - name: test_custom_storage_root_train
         run: |
