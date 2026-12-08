@@ -364,7 +364,10 @@ reader
      - Description
    * - data_loader
      - tensorflow
-     - select the data loader to use [tensorflow|pytorch|synthetic]. 
+     - select the data loader to use [tensorflow|pytorch|synthetic|load_mem]. The load_mem loader caches batches from the PyTorch loader in RAM.
+   * - iter_time
+     - 0.0
+     - Seconds of delay added to each batch from the ``load_mem`` or ``synthetic`` loader, to emulate per-batch data latency. The delay counts as data-loading time in both DLIO's metrics and the DFTracer ``dataloader`` fetch events. For example, ``++workload.reader.iter_time=0.1``.
    * - batch_size
      - 1 
      - batch size for training I/O and native model computation
@@ -376,7 +379,7 @@ reader
      - number of threads to load the data (for tensorflow and pytorch data loader)
    * - pin_memory
      - True
-     - whether to pin the memory for pytorch data loader
+     - whether to pin batch memory for the pytorch, load_mem and synthetic data loaders; pinning happens only when CUDA is available
    * - computation_threads
      - 1
      - number of threads to preprocess the data
@@ -419,7 +422,10 @@ reader
   In order to be consistent, we set ``prefetch_size`` to be 2 all the time for both pytorch and tensorflow. 
 
 .. note:: 
-  For``synthetic`` data loader, dataset will be generated in memory directly rather than loading from the storage. 
+  For the ``synthetic`` data loader, batches are generated in memory rather than read from storage, so no dataset is needed on disk and ``generate_data`` can stay off. The number of steps comes from the configured ``num_files_train`` or ``num_files_eval`` and ``num_samples_per_file``, and every rank runs the same number. With a native model, each batch also carries class-0 targets.
+
+.. note::
+  The ``load_mem`` data loader reads the dataset once through the PyTorch DataLoader, keeps each rank's batches in memory and serves them from there in every epoch, so TFRecord is not supported. Because the cached order is fixed, shuffling that changes every epoch (``file_shuffle`` or ``sample_shuffle`` not ``off`` with ``train.seed_change_epoch=True``) is rejected when training for more than one epoch; with ``seed_change_epoch=False``, every epoch uses the first epoch's order.
 
 .. note:: 
 

@@ -189,6 +189,7 @@ class DataLoaderType(Enum):
     NONE='none'
     SYNTHETIC='synthetic'
     DAOS_PYTORCH="daos_pytorch"
+    LOAD_MEM='load_mem'
     
     def __str__(self):
         return self.value

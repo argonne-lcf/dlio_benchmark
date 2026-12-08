@@ -201,6 +201,51 @@ def test_native_evaluation_accepts_legacy_compute_override(monkeypatch, backend)
     assert framework.evaluate(batch, 1, 2, 0.5) == (batch, 1, 2, 0.5)
 
 
+def test_cpu_synthetic_loader_yields_local_batches(monkeypatch):
+    torch = pytest.importorskip("torch")
+    args = _args()
+    args.total_samples_train = 8
+    args.batch_size = 4
+    args.training_steps = 2
+    args.resized_image = np.zeros((3, 5), dtype=np.float32)
+    monkeypatch.setattr(args, "compute", False)
+    monkeypatch.setattr(args, "model", Model.DEFAULT)
+    monkeypatch.setattr(args, "iter_time", 0.125)
+    monkeypatch.setenv("DLIO_SLEEP_TIME", "9")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    from dlio_benchmark.common.enumerations import DatasetType, FormatType
+    from dlio_benchmark.data_loader import synthetic_data_loader as module
+
+    sleep_calls = []
+    monkeypatch.setattr(module.time, "sleep", sleep_calls.append)
+    loader = module.SyntheticDataLoader(FormatType.SYNTHETIC, DatasetType.TRAIN, 0)
+    assert tuple(loader.getitem().shape) == (4, 3, 5)
+    assert loader.getitem().dtype == torch.float32
+    assert not loader.getitem().is_pinned()
+    assert len(list(loader.next())) == 2
+    assert sleep_calls == [0.125, 0.125]
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_synthetic_loader_serves_training_steps_on_every_rank(monkeypatch, rank):
+    """An uneven sample split must not give ranks different step counts."""
+    torch = pytest.importorskip("torch")
+    args = _args()
+    monkeypatch.setattr(args, "total_samples_train", 5)
+    monkeypatch.setattr(args, "batch_size", 2)
+    monkeypatch.setattr(args, "comm_size", 2)
+    monkeypatch.setattr(args, "my_rank", rank)
+    monkeypatch.setattr(args, "training_steps", 1)
+    monkeypatch.setattr(args, "iter_time", 0)
+    args.resized_image = np.zeros((3, 5), dtype=np.uint8)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    from dlio_benchmark.common.enumerations import DatasetType, FormatType
+    from dlio_benchmark.data_loader.synthetic_data_loader import SyntheticDataLoader
+
+    loader = SyntheticDataLoader(FormatType.SYNTHETIC, DatasetType.TRAIN, 0)
+    assert len(list(loader.next())) == 1
+
+
 def test_indexed_binary_generator_lookup_does_not_reference_loader_enum():
     from dlio_benchmark.common.enumerations import FormatType
     from dlio_benchmark.data_generator.generator_factory import GeneratorFactory
@@ -211,6 +256,48 @@ def test_indexed_binary_generator_lookup_does_not_reference_loader_enum():
         IndexedBinaryGenerator,
     )
 
+
+
+def test_load_mem_matches_actual_torch_loader_on_cpu(monkeypatch):
+    torch = pytest.importorskip("torch")
+    args = _args()
+    args.total_samples_train = 8
+    args.batch_size = 4
+    args.resized_image = np.arange(15, dtype=np.uint8).reshape(3, 5)
+    args.file_list_train = [f"dummy_{i}" for i in range(8)]
+    args.train_global_index_map = {}
+    args.train_file_map = {}
+    args.training_steps = 2
+    args.epochs = 1
+    args.read_threads = 0
+    args.prefetch_size = 2
+    args.pin_memory = False
+    args.reader_class = None
+    monkeypatch.setattr(args, "iter_time", 0.125)
+    monkeypatch.setenv("DLIO_SLEEP_TIME", "9")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    from dlio_benchmark.common.enumerations import DatasetType, FormatType
+    from dlio_benchmark.data_loader.torch_data_loader import TorchDataLoader
+    from dlio_benchmark.data_loader import load_mem_data_loader as module
+
+    sleep_calls = []
+    monkeypatch.setattr(module.time, "sleep", sleep_calls.append)
+    source_loader = TorchDataLoader(FormatType.SYNTHETIC, DatasetType.TRAIN, 0)
+    cached_loader = module.LoadMemDataLoader(
+        FormatType.SYNTHETIC, DatasetType.TRAIN, 0
+    )
+    source_loader.read()
+    source = list(source_loader.next())
+    cached = list(cached_loader.next())
+    assert len(source) == len(cached) == 2
+    assert sleep_calls == [0.125, 0.125]
+    for source_batch, cached_batch in zip(source, cached):
+        assert cached_batch.shape == source_batch.shape
+        assert cached_batch.dtype == source_batch.dtype
+        assert torch.equal(cached_batch, source_batch)
+        assert not cached_batch.is_pinned()
+    source_loader.finalize()
+    cached_loader.finalize()
 
 
 def test_torch_trace_backend_and_phase_events(monkeypatch):
@@ -365,6 +452,22 @@ def test_compute_config_preserves_train_and_eval_batch_sizes():
     assert args.batch_size_eval == 3
 
 
+def test_reader_iter_time_config_and_validation(monkeypatch):
+    from dlio_benchmark.utils.config import GetConfig, LoadConfig
+
+    args = _args()
+    monkeypatch.setattr(args, "iter_time", 1.0)
+    assert GetConfig(args, "reader.iter_time") == "1.0"
+    LoadConfig(args, {"reader": {"iter_time": 0}})
+    assert GetConfig(args, "reader.iter_time") == "0.0"
+    LoadConfig(args, {"reader": {"iter_time": 0.25}})
+    assert GetConfig(args, "reader.iter_time") == "0.25"
+    for value in (-1, float("inf"), float("nan"), True, False):
+        with pytest.raises(ValueError, match="reader.iter_time"):
+            LoadConfig(args, {"reader": {"iter_time": value}})
+    assert args.iter_time == 0.25
+
+
 @pytest.mark.parametrize("model_type", [Model.DEFAULT, Model.SLEEP, Model.BERT])
 @pytest.mark.parametrize("compute", [False, True])
 def test_checkpoint_validation_rejects_native_models_only_with_compute(model_type, compute):
@@ -381,6 +484,41 @@ def test_checkpoint_validation_rejects_native_models_only_with_compute(model_typ
             args.validate()
     else:
         args.validate()
+
+
+@pytest.mark.parametrize("loader_type", ["pytorch", "dali", "load_mem"])
+def test_file_loaders_default_to_indexed_sampling(loader_type):
+    from dlio_benchmark.common.enumerations import DataLoaderSampler, DataLoaderType
+
+    args = ConfigArguments.__new__(ConfigArguments)
+    args.comm_size = 1
+    args.my_rank = 0
+    args.data_loader = DataLoaderType(loader_type)
+    args.derive_configurations()
+
+    assert args.data_loader_sampler is DataLoaderSampler.INDEX
+
+
+def test_synthetic_defaults_to_iterative_sampling_and_others_are_unchanged():
+    from dlio_benchmark.common.enumerations import DataLoaderSampler, DataLoaderType
+
+    def derived(loader_type):
+        args = ConfigArguments.__new__(ConfigArguments)
+        args.comm_size = 1
+        args.my_rank = 0
+        args.data_loader = loader_type
+        args.data_loader_sampler = None
+        args.data_loader_classname = None
+        args.derive_configurations()
+        return args.data_loader_sampler
+
+    assert derived(DataLoaderType.SYNTHETIC) is DataLoaderSampler.ITERATIVE
+    for loader_type in (DataLoaderType.NATIVE_DALI, DataLoaderType.CUSTOM, DataLoaderType.NONE):
+        assert derived(loader_type) is None
+
+
+def test_iter_time_defaults_to_zero():
+    assert ConfigArguments.iter_time == 0.0
 
 
 def _validate_args(**fields):
@@ -401,6 +539,15 @@ def _validate_args(**fields):
     return args
 
 
+@pytest.mark.parametrize("loader_type", ["pytorch", "load_mem"])
+def test_tfrecord_rejects_torch_backed_loaders(loader_type):
+    from dlio_benchmark.common.enumerations import DataLoaderType, FormatType
+
+    args = _validate_args(format=FormatType.TFRECORD, data_loader=DataLoaderType(loader_type))
+    with pytest.raises(Exception, match="tfrecord is not implemented"):
+        args.validate()
+
+
 def test_simulated_train_allows_missing_computation_time():
     from dlio_benchmark.utils.config import LoadConfig
 
@@ -413,6 +560,24 @@ def test_simulated_train_allows_missing_computation_time():
     args.compute = True
     with pytest.raises(Exception, match="workload.train.computation_time"):
         args.validate()
+
+
+@pytest.mark.parametrize("shuffle_field", ["file_shuffle", "sample_shuffle"])
+def test_load_mem_rejects_only_epoch_dependent_shuffling(shuffle_field):
+    from dlio_benchmark.common.enumerations import DataLoaderType, Shuffle
+
+    args = _validate_args(data_loader=DataLoaderType.LOAD_MEM, do_train=True, epochs=2,
+                          seed_change_epoch=True, computation_time={"mean": 0})
+    setattr(args, shuffle_field, Shuffle.SEED)
+    with pytest.raises(ValueError, match="epoch-dependent"):
+        args.validate()
+
+    args.seed_change_epoch = False
+    args.validate()
+
+    args.seed_change_epoch = True
+    args.epochs = 1
+    args.validate()
 
 
 def test_native_compute_rejects_multiple_ranks():
@@ -446,6 +611,92 @@ def test_native_compute_rejects_before_framework_construction(monkeypatch):
     framework_factory.assert_not_called()
 
 
+def test_load_mem_fixed_seed_keeps_first_epoch_file_order():
+    from dlio_benchmark.common.enumerations import (
+        DataLoaderSampler, DataLoaderType, Shuffle, StorageType,
+    )
+
+    args = _args()
+    args.data_loader = DataLoaderType.LOAD_MEM
+    args.data_loader_sampler = DataLoaderSampler.INDEX
+    args.comm_size = 1
+    args.my_rank = 0
+    args.file_list_train = [f"file_{i}" for i in range(6)]
+    args.file_list_eval = []
+    args.total_samples_train = 6
+    args.total_samples_eval = 0
+    args.train_sample_index_sum = 15
+    args.eval_sample_index_sum = 0
+    args.num_samples_per_file = 1
+    args.read_threads = 0
+    args.storage_type = StorageType.LOCAL_FS
+    args.file_shuffle = Shuffle.SEED
+    args.sample_shuffle = Shuffle.OFF
+    args.seed = 123
+    args.seed_change_epoch = False
+
+    args.reconfigure(1)
+    first_epoch_order = args.file_list_train.copy()
+    args.reconfigure(2)
+    assert args.file_list_train == first_epoch_order
+
+    # Other loaders keep reshuffling.
+    args.data_loader = DataLoaderType.PYTORCH
+    args.reconfigure(3)
+    assert args.file_list_train != first_epoch_order
+
+
+def test_native_synthetic_loader_yields_inputs_and_class_zero_targets(monkeypatch):
+    torch = pytest.importorskip("torch")
+    args = _args()
+    args.total_samples_train = 8
+    args.batch_size = 4
+    args.training_steps = 2
+    args.comm_size = 1
+    args.my_rank = 0
+    args.resized_image = np.zeros(15, dtype=np.float32)
+    monkeypatch.setattr(args, "compute", True)
+    monkeypatch.setattr(args, "model", Model.BERT)
+    monkeypatch.setattr(args, "iter_time", 0)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    from dlio_benchmark.common.enumerations import DatasetType, FormatType
+    from dlio_benchmark.data_loader.synthetic_data_loader import SyntheticDataLoader
+
+    loader = SyntheticDataLoader(FormatType.SYNTHETIC, DatasetType.TRAIN, 0)
+    inputs, target = next(iter(loader.next()))
+    assert inputs.shape == (4, 15)
+    assert inputs.dtype == torch.float32
+    assert target.shape == (4,)
+    assert target.dtype == torch.int64
+    assert torch.count_nonzero(inputs) == 0
+    assert torch.count_nonzero(target) == 0
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("pin_memory", [False, True])
+def test_synthetic_respects_configured_pin_memory(monkeypatch, native, pin_memory):
+    torch = pytest.importorskip("torch")
+    args = _args()
+    args.total_samples_train = 8
+    args.batch_size = 4
+    args.comm_size = 1
+    args.my_rank = 0
+    args.resized_image = np.zeros((3, 5), dtype=np.float32)
+    monkeypatch.setattr(args, "compute", native)
+    monkeypatch.setattr(args, "model", Model.BERT if native else Model.DEFAULT)
+    monkeypatch.setattr(args, "iter_time", 0)
+    monkeypatch.setattr(args, "pin_memory", pin_memory)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    pin_calls = []
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda tensor: pin_calls.append(tensor) or tensor)
+    from dlio_benchmark.common.enumerations import DatasetType, FormatType
+    from dlio_benchmark.data_loader.synthetic_data_loader import SyntheticDataLoader
+
+    SyntheticDataLoader(FormatType.SYNTHETIC, DatasetType.TRAIN, 0)
+    expected_tensors = 2 if native else 1
+    assert len(pin_calls) == (expected_tensors if pin_memory else 0)
+
+
 @pytest.mark.parametrize("framework_type", list(FrameworkType))
 def test_framework_singleton_rejects_model_change(framework_type, monkeypatch):
     from types import SimpleNamespace
@@ -476,6 +727,41 @@ def test_framework_singleton_rejects_model_change(framework_type, monkeypatch):
     assert framework_cls.get_instance(False, Model.BERT) is native_existing
     with pytest.raises(ValueError, match="already initialized"):
         framework_cls.get_instance(False, Model.SLEEP)
+
+
+def test_native_synthetic_batches_train_and_evaluate(monkeypatch):
+    torch = pytest.importorskip("torch")
+    args = _args()
+    args.total_samples_train = 8
+    args.batch_size = 4
+    args.training_steps = 2
+    args.comm_size = 1
+    args.my_rank = 0
+    args.resized_image = np.zeros(15, dtype=np.float32)
+    monkeypatch.setattr(args, "compute", True)
+    monkeypatch.setattr(args, "model", Model.BERT)
+    monkeypatch.setattr(args, "iter_time", 0)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    from dlio_benchmark.common.enumerations import DatasetType, FormatType
+    from dlio_benchmark.data_loader.synthetic_data_loader import SyntheticDataLoader
+    from dlio_benchmark.framework.torch_framework import TorchFramework
+    from dlio_benchmark.model.model_factory import ModelFactory
+
+    batch = next(iter(SyntheticDataLoader(FormatType.SYNTHETIC, DatasetType.TRAIN, 0).next()))
+    monkeypatch.setattr(TorchFramework, "_configure_tracing", staticmethod(lambda model: model))
+    model = torch.nn.Linear(15, 2)
+    monkeypatch.setattr(ModelFactory, "create_model", lambda framework, model_type: model)
+    framework = TorchFramework(False, Model.BERT)
+
+    before = model.bias.detach().clone()
+    framework.compute(batch, 1, 1, 0)
+    assert not torch.equal(model.bias, before)
+
+    before_eval = [parameter.detach().clone() for parameter in model.parameters()]
+    framework.evaluate(batch, 1, 1, 0)
+    for parameter, previous in zip(model.parameters(), before_eval):
+        assert torch.equal(parameter, previous)
+    framework.finalize()
 
 
 def test_eval_loop_calls_evaluate_not_compute(monkeypatch):
@@ -599,6 +885,132 @@ def test_framework_subclass_written_for_the_earlier_api_still_works(monkeypatch)
     with pytest.raises(TypeError, match="model\\(\\) takes"):
         framework.model("batch")
     assert framework.finalize() is None
+
+
+@pytest.mark.parametrize("backend", ["pytorch", "tensorflow"])
+def test_dlio_benchmark_native_runs_end_to_end_with_storage_factory(monkeypatch, tmp_path, backend):
+    """DLIOBenchmark(cfg) must not fail when DataStorage re-queries the singleton."""
+    torch = pytest.importorskip("torch")
+    if backend == "tensorflow":
+        tf = pytest.importorskip("tensorflow")
+        from dlio_benchmark.framework.tf_framework import TFFramework as framework_cls
+
+        model = tf.keras.Sequential([
+            tf.keras.Input(shape=(2, 2)),
+            tf.keras.layers.Flatten(),
+            tf.keras.layers.Dense(2),
+        ])
+        initial_weights = [v.numpy().copy() for v in model.trainable_variables]
+    else:
+        from dlio_benchmark.framework.torch_framework import TorchFramework as framework_cls
+
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        monkeypatch.setattr(
+            framework_cls, "_configure_tracing", staticmethod(lambda m: m)
+        )
+        model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(4, 2))
+        initial_weights = [p.detach().clone() for p in model.parameters()]
+
+    # Earlier tests can leave the MPI singleton in the DataLoader-worker state,
+    # where DLIOBenchmark cannot use the communicator; start from a parent one.
+    from dlio_benchmark.utils.utility import MPIState
+    if DLIOMPI.get_instance().mpi_state == MPIState.CHILD_INITIALIZED:
+        DLIOMPI.reset()
+    _args()
+    from dlio_benchmark import main as main_module
+    from dlio_benchmark.model.model_factory import ModelFactory
+
+    monkeypatch.setattr(framework_cls, f"_{framework_cls.__name__}__instance", None)
+    monkeypatch.setattr(main_module, "dftracer_initialize", False)
+    monkeypatch.setattr(main_module, "dftracer_finalize", False)
+    monkeypatch.setattr(ModelFactory, "create_model", lambda fw, m: model)
+
+    cfg = {
+        "framework": backend,
+        "model": {"name": "bert"},
+        "train": {"compute": True, "epochs": 1},
+        "workflow": {"train": True, "generate_data": False, "evaluation": False},
+        "dataset": {
+            "num_files_train": 6,
+            "num_files_eval": 0,
+            "num_samples_per_file": 1,
+            "record_length_bytes": 4,
+            "data_folder": str(tmp_path / "data"),
+        },
+        "reader": {"data_loader": "synthetic", "batch_size": 2, "read_threads": 4},
+        "storage": {"storage_type": "local_fs", "storage_root": str(tmp_path)},
+        "output": {"folder": str(tmp_path / "out")},
+    }
+    bench = main_module.DLIOBenchmark(cfg)
+    assert bench.storage.framework is bench.framework
+    bench.initialize()
+    bench.run()
+    assert bench.framework.storage.framework is bench.framework
+    # Synthetic inputs are zeros, so only the bias receives a gradient; check
+    # that training updated some parameter rather than the first-layer weights.
+    if backend == "tensorflow":
+        assert any(not np.array_equal(v.numpy(), w)
+                   for v, w in zip(model.trainable_variables, initial_weights))
+    else:
+        assert any(not torch.equal(p, w) for p, w in zip(model.parameters(), initial_weights))
+    bench.finalize()
+
+
+@pytest.mark.parametrize("do_eval", [False, True])
+def test_synthetic_o1_reconfigure_avoids_zero_division_with_high_read_threads(monkeypatch, do_eval):
+    """SYNTHETIC keeps file lists empty and works when samples_per_proc < read_threads."""
+    import logging
+    from types import SimpleNamespace
+    from dlio_benchmark.common.enumerations import DataLoaderType, FormatType
+    from dlio_benchmark.utils import config as config_module
+
+    comm_size = 4
+    reduced_train = 0
+    reduced_eval = 0
+    for rank in range(comm_size):
+        args = ConfigArguments.__new__(ConfigArguments)
+        args.logger = logging.getLogger("DLIO")
+        args.data_loader = DataLoaderType.SYNTHETIC
+        args.format = FormatType.NPZ
+        args.do_train = True
+        args.do_eval = do_eval
+        args.do_checkpoint = False
+        args.compute = False
+        args.comm_size = comm_size
+        args.my_rank = rank
+        args.num_files_train = 8
+        args.num_files_eval = 8
+        args.num_samples_per_file = 1
+        args.batch_size = 1
+        args.batch_size_eval = 1
+        args.read_threads = 4  # samples_per_proc (2) < read_threads (4)
+        args.record_length = 4
+        args.derive_configurations([], [])
+        assert args.file_list_train == []
+        assert args.file_list_eval == []
+        assert args.num_files_train == 8
+        assert args.num_files_eval == (8 if do_eval else 0)
+        assert args.training_steps == 2
+        assert args.eval_steps == (2 if do_eval else 0)
+        args.validate()
+        expected_train_local = args._rank_sample_sum(args.total_samples_train)
+        expected_eval_local = args._rank_sample_sum(args.total_samples_eval)
+        reduced_train += expected_train_local
+        reduced_eval += expected_eval_local
+
+        seen = []
+        totals = iter([args.train_sample_index_sum, args.eval_sample_index_sum])
+        fake_mpi = SimpleNamespace(
+            reduce=lambda val: seen.append(val) or next(totals)
+        )
+        monkeypatch.setattr(config_module.DLIOMPI, "get_instance", lambda: fake_mpi)
+        args.reconfigure(1)
+        assert seen == [expected_train_local, expected_eval_local]
+        assert args.train_file_map == {}
+        assert args.val_file_map == {}
+
+    assert reduced_train == 8 * 7 // 2
+    assert reduced_eval == (8 * 7 // 2 if do_eval else 0)
 
 
 def test_non_training_workflows_skip_native_model_and_reject_checkpoint_early(monkeypatch, tmp_path):

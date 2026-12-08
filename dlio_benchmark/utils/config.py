@@ -89,6 +89,7 @@ class ConfigArguments:
     read_threads: int = 1
     dont_use_mmap: bool = False
     computation_threads: int = 1
+    iter_time: float = 0.0
     compute: bool = False
     computation_time: ClassVar[Dict[str, Any]] = {}
     preprocess_time: ClassVar[Dict[str, Any]] = {}
@@ -316,17 +317,29 @@ class ConfigArguments:
         if (self.do_profiling == True) and (self.profiler == Profiler('darshan')):
             if ('LD_PRELOAD' not in os.environ or os.environ["LD_PRELOAD"].find("libdarshan") == -1):
                 raise Exception("Please set darshan runtime library in LD_PRELOAD")
-        if self.format is FormatType.TFRECORD and (self.data_loader is DataLoaderType.PYTORCH):
+        # load_mem reads through the PyTorch loader, so it has the same limit.
+        if (self.format is FormatType.TFRECORD
+                and self.data_loader in (DataLoaderType.PYTORCH, DataLoaderType.LOAD_MEM)):
             raise Exception(f"{self.framework} support for tfrecord is not implemented for {self.data_loader}.")
+        # load_mem serves the batches it cached in the first epoch, so it cannot
+        # follow a shuffle whose order changes from epoch to epoch.
+        if (self.data_loader is DataLoaderType.LOAD_MEM and self.do_train and self.epochs > 1
+                and self.seed_change_epoch
+                and (self.file_shuffle is not Shuffle.OFF or self.sample_shuffle is not Shuffle.OFF)):
+            raise ValueError(
+                "load_mem cannot honor epoch-dependent file or sample shuffling; "
+                "disable shuffling or train.seed_change_epoch, or use the pytorch loader."
+            )
         if (self.framework == FrameworkType.TENSORFLOW and self.data_loader == DataLoaderType.PYTORCH) or (
                 self.framework == FrameworkType.PYTORCH and self.data_loader == DataLoaderType.TENSORFLOW):
             raise Exception("Imcompatible between framework and data_loader setup.")
-        if len(self.file_list_train) != self.num_files_train:
-            raise Exception(
-                f"Expected {self.num_files_train} training files but {len(self.file_list_train)} found. Ensure data was generated correctly.")
-        if len(self.file_list_eval) != self.num_files_eval:
-            raise Exception(
-                f"Expected {self.num_files_eval} evaluation files but {len(self.file_list_eval)} found. Ensure data was generated correctly.")
+        if self.data_loader != DataLoaderType.SYNTHETIC:
+            if len(self.file_list_train) != self.num_files_train:
+                raise Exception(
+                    f"Expected {self.num_files_train} training files but {len(self.file_list_train)} found. Ensure data was generated correctly.")
+            if len(self.file_list_eval) != self.num_files_eval:
+                raise Exception(
+                    f"Expected {self.num_files_eval} evaluation files but {len(self.file_list_eval)} found. Ensure data was generated correctly.")
         if self.data_loader_classname is not None and self.data_loader_sampler is None:
             raise Exception(
                 f"For custom data loaders workload.reader.data_loader_sampler needs to be defined as iter or index.")
@@ -519,10 +532,16 @@ class ConfigArguments:
                 self.resized_image = np.random.randint(255, size=(self.max_dimension, self.max_dimension), dtype=np.uint8)
             self.file_list_train = file_list_train
             self.file_list_eval = file_list_eval
-            self.num_files_eval = len(file_list_eval)
-            self.num_files_train = len(file_list_train)
-            self.total_samples_train = self.num_samples_per_file * len(self.file_list_train)
-            self.total_samples_eval = self.num_samples_per_file * len(self.file_list_eval)
+            if self.data_loader == DataLoaderType.SYNTHETIC:
+                # SyntheticDataLoader reads no files; size runs directly from
+                # configured counts without building placeholder file lists.
+                self.num_files_train = self.num_files_train if self.do_train else 0
+                self.num_files_eval = self.num_files_eval if self.do_eval else 0
+            else:
+                self.num_files_eval = len(file_list_eval)
+                self.num_files_train = len(file_list_train)
+            self.total_samples_train = self.num_samples_per_file * self.num_files_train
+            self.total_samples_eval = self.num_samples_per_file * self.num_files_eval
             # _train() expects the same number of steps per epoch on every rank:
             # the ranks meet at a barrier in every step. If the samples do not
             # divide evenly, one rank runs fewer steps and the others wait at
@@ -553,8 +572,11 @@ class ConfigArguments:
         if self.data_loader_sampler is None and self.data_loader_classname is None:
             if self.data_loader == DataLoaderType.TENSORFLOW:
                 self.data_loader_sampler = DataLoaderSampler.ITERATIVE
-            elif self.data_loader in [DataLoaderType.PYTORCH, DataLoaderType.DAOS_PYTORCH, DataLoaderType.DALI]:
+            elif self.data_loader in [DataLoaderType.PYTORCH, DataLoaderType.DAOS_PYTORCH, DataLoaderType.DALI,
+                                      DataLoaderType.LOAD_MEM]:
                 self.data_loader_sampler = DataLoaderSampler.INDEX
+            elif self.data_loader == DataLoaderType.SYNTHETIC:
+                self.data_loader_sampler = DataLoaderSampler.ITERATIVE
         if self.data_loader_classname is not None:
             from dlio_benchmark.data_loader.base_data_loader import BaseDataLoader
             classname = self.data_loader_classname.split(".")[-1]
@@ -694,31 +716,56 @@ class ConfigArguments:
                 process_thread_file_map[global_sample_index] = (abs_path, sample_index)
         return process_thread_file_map, samples_sum
 
+    def _rank_sample_sum(self, total_samples):
+        """Sum the sample indices owned by this rank in O(1) time."""
+        if total_samples <= 0:
+            return 0
+        samples_per_proc = int(math.ceil(total_samples / self.comm_size))
+        start = samples_per_proc * self.my_rank
+        if start >= total_samples:
+            return 0
+        end = min(start + samples_per_proc - 1, total_samples - 1)
+        count = end - start + 1
+        return count * (start + end) // 2
+
     @dlp.log
     def reconfigure(self, epoch_number):
-        # Both samplers map samples to files through these lists, so the index
-        # sampler needs them shuffled as well. Every rank seeds the same way and
-        # so permutes the lists alike; with the index sampler each rank then
-        # reads its own block of the shuffled list. The PyTorch loader builds
-        # its readers before the first epoch and keeps the file order of that
-        # epoch.
-        if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
-            if self.file_shuffle is not Shuffle.OFF:
-                if self.seed_change_epoch:
-                    np.random.seed(self.seed + epoch_number)
-                else:
-                    np.random.seed(self.seed)
-                np.random.shuffle(self.file_list_train) 
-                np.random.shuffle(self.file_list_eval)
-        if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
-            self.train_file_map, local_train_sample_sum = self.build_sample_map_iter(self.file_list_train, self.total_samples_train,
-                                                             epoch_number)
-            self.val_file_map, local_eval_sample_sum = self.build_sample_map_iter(self.file_list_eval, self.total_samples_eval, epoch_number)
-        elif self.data_loader_sampler == DataLoaderSampler.INDEX:
-            self.train_global_index_map, local_train_sample_sum = self.get_global_map_index(self.file_list_train, self.total_samples_train,
-                                                             epoch_number)
-            self.val_global_index_map, local_eval_sample_sum = self.get_global_map_index(self.file_list_eval, self.total_samples_eval,
-                                                             epoch_number)
+        if self.data_loader is DataLoaderType.SYNTHETIC:
+            self.train_file_map = {}
+            self.val_file_map = {}
+            self.train_global_index_map = {}
+            self.val_global_index_map = {}
+            local_train_sample_sum = self._rank_sample_sum(self.total_samples_train)
+            local_eval_sample_sum = self._rank_sample_sum(self.total_samples_eval)
+        else:
+            # Both samplers map samples to files through these lists, so the index
+            # sampler needs them shuffled as well. Every rank seeds the same way and
+            # so permutes the lists alike; with the index sampler each rank then
+            # reads its own block of the shuffled list. The PyTorch loader builds
+            # its readers before the first epoch and keeps the file order of that
+            # epoch.
+            # load_mem serves the batches it cached in the first epoch. With a fixed
+            # seed, reshuffling the already shuffled lists would give the later
+            # epochs a file order the cache does not have, so keep epoch 1's.
+            cached_fixed_order = (self.data_loader is DataLoaderType.LOAD_MEM
+                                  and epoch_number > 1 and not self.seed_change_epoch)
+            if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
+                if self.file_shuffle is not Shuffle.OFF and not cached_fixed_order:
+                    if self.seed_change_epoch:
+                        np.random.seed(self.seed + epoch_number)
+                    else:
+                        np.random.seed(self.seed)
+                    np.random.shuffle(self.file_list_train)
+                    np.random.shuffle(self.file_list_eval)
+            if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
+                self.train_file_map, local_train_sample_sum = self.build_sample_map_iter(self.file_list_train, self.total_samples_train,
+                                                                 epoch_number)
+                self.val_file_map, local_eval_sample_sum = self.build_sample_map_iter(self.file_list_eval, self.total_samples_eval, epoch_number)
+            elif self.data_loader_sampler == DataLoaderSampler.INDEX:
+                self.train_global_index_map, local_train_sample_sum = self.get_global_map_index(self.file_list_train, self.total_samples_train,
+                                                                 epoch_number)
+                self.val_global_index_map, local_eval_sample_sum = self.get_global_map_index(self.file_list_eval, self.total_samples_eval,
+                                                                 epoch_number)
         global_train_sample_sum = DLIOMPI.get_instance().reduce(local_train_sample_sum)
         global_eval_sample_sum = DLIOMPI.get_instance().reduce(local_eval_sample_sum)        
         if self.my_rank == 0:
@@ -797,6 +844,8 @@ def GetConfig(args, key):
             value = args.multiprocessing_context
         elif keys[1] == "data_loader":
             value = args.data_loader
+        elif keys[1] == "iter_time":
+            value = args.iter_time
         elif keys[1] == "data_loader_classname":
             value = args.data_loader_classname
         elif keys[1] == "data_loader_sampler":
@@ -1054,6 +1103,14 @@ def LoadConfig(args, config):
             args.multiprocessing_context = reader['multiprocessing_context']
         if 'data_loader' in reader:
             args.data_loader = DataLoaderType(reader['data_loader'])
+        if 'iter_time' in reader:
+            raw_iter_time = reader['iter_time']
+            if isinstance(raw_iter_time, bool):
+                raise ValueError('reader.iter_time must be a finite non-negative number of seconds')
+            iter_time = float(raw_iter_time)
+            if not math.isfinite(iter_time) or iter_time < 0:
+                raise ValueError('reader.iter_time must be a finite non-negative number of seconds')
+            args.iter_time = iter_time
         if 'data_loader_classname' in reader:
             args.data_loader_classname = reader['data_loader_classname']
         if 'data_loader_sampler' in reader:

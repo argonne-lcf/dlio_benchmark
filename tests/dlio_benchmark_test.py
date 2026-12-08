@@ -760,6 +760,41 @@ def test_custom_storage_root_train(fmt, framework) -> None:
     clean(storage_root)
     finalize()
 
+@pytest.mark.timeout(TEST_TIMEOUT_SECONDS, method="thread")
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_fileless_synthetic_train_and_eval(evaluate) -> None:
+    """synthetic runs from the configured counts with no dataset on disk, on any number of ranks."""
+    init()
+    clean()
+    num_files_eval = 2 if evaluate else 0
+    with initialize_config_dir(version_base=None, config_dir=config_dir):
+        cfg = compose(config_name='config', overrides=[
+            '++workload.framework=pytorch',
+            '++workload.reader.data_loader=synthetic',
+            '++workload.workflow.train=True',
+            f'++workload.workflow.evaluation={evaluate}',
+            '++workload.workflow.generate_data=False',
+            '++workload.dataset.num_files_train=4',
+            f'++workload.dataset.num_files_eval={num_files_eval}',
+            '++workload.dataset.num_samples_per_file=2',
+            '++workload.dataset.num_subfolders_train=0',
+            '++workload.dataset.num_subfolders_eval=0',
+            '++workload.reader.batch_size=2',
+            '++workload.reader.batch_size_eval=2',
+            '++workload.train.epochs=1',
+            '++workload.train.computation_time=0',
+            '++workload.evaluation.eval_time=0',
+        ])
+        benchmark = run_benchmark(cfg)
+        assert benchmark.steps_per_epoch == 8 // (2 * benchmark.comm_size)
+        assert benchmark.args.training_steps == 8 // (2 * benchmark.comm_size)
+        assert benchmark.args.eval_steps == (4 // (2 * benchmark.comm_size) if evaluate else 0)
+        assert benchmark.args.total_samples_train == 8
+        assert benchmark.args.total_samples_eval == (4 if evaluate else 0)
+    clean()
+    finalize()
+
+
 compute_time_distributions = {
     "uniform": {"type": "uniform", "min": 1.0, "max": 2.0},
     "normal": {"type": "normal", "mean": 1.0, "stdev": 1.0},

@@ -33,7 +33,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 
 from dlio_benchmark.checkpointing.checkpointing_factory import CheckpointingFactory
 from dlio_benchmark.common.constants import MODULE_DLIO_BENCHMARK
-from dlio_benchmark.common.enumerations import DatasetType, MetadataType, Model
+from dlio_benchmark.common.enumerations import DatasetType, MetadataType, Model, DataLoaderType
 from dlio_benchmark.utils.utility import utcnow, DLIOMPI, Profile, dft_ai, DLIOLogger
 from dlio_benchmark.utils.statscounter import StatsCounter
 from dlio_benchmark.utils.config import LoadConfig, ConfigArguments, GetConfig
@@ -182,7 +182,7 @@ class DLIOBenchmark(object):
         file_list_train = []
         file_list_eval = []
         num_subfolders = 0
-        if self.args.do_train:
+        if self.args.do_train and self.args.data_loader != DataLoaderType.SYNTHETIC:
             for dataset_type in [DatasetType.TRAIN, DatasetType.VALID]:
                 if dataset_type == DatasetType.TRAIN:
                     num_subfolders = self.num_subfolders_train
