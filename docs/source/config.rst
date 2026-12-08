@@ -45,7 +45,7 @@ The characteristics of a workload is specified through a YAML file. This file wi
 
 A `DLIO` YAML configuration file contains following sections: 
 
-* **model** - specifying the name of the model. This is simply an indentifyer of the configuration file. It does not have impact on the actual simulation. 
+* **model** - specifying the name of the model. With ``train.compute`` off (the default) this is simply an identifier of the configuration file and does not affect the simulation; with ``train.compute`` on, ``model.name`` selects the native model to run.
 * **framework** - specifying the framework to use for the benchmark, available options: tensorflow, pytorch
 * **workflow** - specifying what workflow operations to execute in the pipeline. Workflow operations include: dataset generation (``generate_data``), training (``train``), evaluation (``evaluation``), checkpointing (``checkpoint``), debugging (``debug``), etc. 
 * **storage** - specifying the storage backend configuration (local filesystem, S3, or AIStore).
@@ -69,7 +69,7 @@ model
      - Description
    * - name 
      - default
-     - The name of the model
+     - The name of the model. With ``train.compute=False`` it is only an identifier. With ``train.compute=True`` it selects the native model to run: ``resnet50``, ``unet3d`` and ``bert`` are reserved for native models but none is registered yet, so they are rejected; ``default`` and ``sleep`` keep simulated compute; any other name is an error.
    * - type
      - default
      - A string that specifies the type of the model, such as transformer, CNN, etc.
@@ -367,10 +367,10 @@ reader
      - select the data loader to use [tensorflow|pytorch|synthetic]. 
    * - batch_size
      - 1 
-     - batch size for training
+     - batch size for training I/O and native model computation
    * - batch_size_eval
      - 1 
-     - batch size for evaluation
+     - batch size for evaluation I/O and native model computation
    * - read_threads* 
      - 1
      - number of threads to load the data (for tensorflow and pytorch data loader)
@@ -441,6 +441,9 @@ train
    * - epochs
      - 1
      - number of epochs to simulate
+   * - compute
+     - False
+     - enable native model training when a native ``model.name`` is configured: each training batch runs the forward pass, loss and optimizer step, and each evaluation batch runs the forward pass and loss without updating the model. Native compute supports one MPI rank only, because gradients are not synchronized, and cannot be combined with checkpointing. With the ``default`` or ``sleep`` model, compute stays simulated and ``computation_time`` must be set.
    * - computation_time
      - 0.0
      - | emulated computation time per step in second

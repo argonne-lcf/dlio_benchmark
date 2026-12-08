@@ -23,7 +23,7 @@ import logging
 from typing import Any, Dict, List, ClassVar, Union
 
 from dlio_benchmark.common.constants import MODULE_CONFIG
-from dlio_benchmark.common.enumerations import StorageType, FormatType, Shuffle, ReadType, FileAccess, Compression, \
+from dlio_benchmark.common.enumerations import Model, StorageType, FormatType, Shuffle, ReadType, FileAccess, Compression, \
     FrameworkType, \
     DataLoaderType, Profiler, DataLoaderSampler, CheckpointLocationType, CheckpointMechanismType, CheckpointModeType
 from dlio_benchmark.utils.utility import DLIOMPI, get_trace_name, utcnow
@@ -42,7 +42,9 @@ class ConfigArguments:
 
     # command line argument
     # Framework to use
-    model: str = "default"
+    model: Model = Model.DEFAULT
+    # workload.model.name as configured; model holds the parsed enum.
+    model_name: str = Model.DEFAULT.value
     framework: FrameworkType = FrameworkType.TENSORFLOW
     # Dataset format, such as PNG, JPEG
     format: FormatType = FormatType.TFRECORD
@@ -87,6 +89,7 @@ class ConfigArguments:
     read_threads: int = 1
     dont_use_mmap: bool = False
     computation_threads: int = 1
+    compute: bool = False
     computation_time: ClassVar[Dict[str, Any]] = {}
     preprocess_time: ClassVar[Dict[str, Any]] = {}
     prefetch_size: int = 2
@@ -284,6 +287,29 @@ class ConfigArguments:
         if DFTRACER_ENABLE and dlp_logger:
             dlp_logger.finalize()
 
+    def validate_native_compute(self):
+        """Reject unsupported native-compute configurations early.
+
+        Called from DLIOBenchmark before the framework builds a model, and
+        again from validate().
+        """
+        if not (self.compute and self.model not in (Model.DEFAULT, Model.SLEEP)):
+            return
+        if self.do_checkpoint:
+            raise ValueError(
+                "Checkpointing native model instances is not supported. "
+                "Use the default or sleep model for synthetic checkpointing."
+            )
+        if ((self.do_train or self.do_eval)
+                and not self.generate_only
+                and not self.checkpoint_only
+                and self.comm_size > 1):
+            raise ValueError(
+                "Native compute with multiple MPI ranks is not supported because "
+                "parameter and gradient synchronization are not implemented. "
+                "Run with one rank or set workload.train.compute=false."
+            )
+
     @dlp.log
     def validate(self):
         """ validate whether the parameters are set correctly"""
@@ -327,6 +353,18 @@ class ConfigArguments:
                 raise Exception("To perform subset Checkpointing, please set a target data parallelism: workload.parallelism.data.")
             elif self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism < self.comm_size:
                 raise Exception(f"Comm size: {self.comm_size} is larger than 3D parallelism size: {self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism}")
+
+        self.validate_native_compute()
+
+        # Only compute=true needs a time or a model; simulated runs keep
+        # upstream's zero-second default when computation_time is omitted.
+        if (self.do_train and self.compute and self.model in (Model.DEFAULT, Model.SLEEP)
+                and not self.computation_time):
+            raise Exception(
+                "workload.model.name is not set to a native model and "
+                "workload.train.computation_time is not set. Please set one of them."
+            )
+
         if self.checkpoint_mode == CheckpointModeType.DEFAULT:
             if self.comm_size % (self.pipeline_parallelism * self.tensor_parallelism) != 0:
                 raise Exception(f"Number of processes {self.comm_size} is not a multiple of model parallelism size: {self.pipeline_parallelism * self.tensor_parallelism}")
@@ -806,6 +844,8 @@ def GetConfig(args, key):
             value = args.computation_time.get("stdev", None)
         elif keys[1] == "seed":
             value = args.seed
+        elif keys[1] == "compute":
+            value = args.compute
 
     if len(keys) > 1 and keys[0] == "evaluation":
         if keys[1] == "eval_time":
@@ -855,7 +895,7 @@ def GetConfig(args, key):
 
     if len(keys) > 1 and keys[0] == "model":
         if keys[1] == "name":
-            value = args.model
+            value = args.model_name
         elif keys[1] == "type":
             value = args.model_type
         elif keys[1] == "model_size_bytes":
@@ -1093,6 +1133,8 @@ def LoadConfig(args, config):
             args.computation_time["stdev"] = config['train']['computation_time_stdev']
         if 'seed' in config['train']:
             args.seed = config['train']['seed']
+        if 'compute' in config['train']:
+            args.compute = config['train']['compute']
 
     if 'evaluation' in config:
         args.eval_time = {}
@@ -1166,7 +1208,24 @@ def LoadConfig(args, config):
 
     if 'model' in config:
         if 'name' in config['model']:
-            args.model = config['model']['name']
+            args.model_name = config['model']['name']
+            try:
+                args.model = Model(config['model']['name'])
+            except ValueError as error:
+                if args.compute:
+                    raise ValueError(
+                        f"Unsupported workload.model.name: {config['model']['name']}"
+                    ) from error
+                # Legacy model names still select simulated compute.
+                args.model = Model.SLEEP
+    if args.compute and ('model' not in config or 'name' not in config['model']):
+        try:
+            Model(args.model_name)
+        except ValueError as error:
+            raise ValueError(
+                f"Unsupported workload.model.name: {args.model_name}"
+            ) from error
+    if 'model' in config:
         if 'type' in config['model']:
             args.model_type = config['model']['type']
         if 'model_size_bytes' in config['model']:

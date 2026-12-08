@@ -546,6 +546,9 @@ def test_pytorch_multiprocessing_context(nt, context) -> None:
                                             ("mmap_indexed_binary", "pytorch", "dali", False),
                                             ])
 def test_train(fmt, framework, dataloader, is_even) -> None:
+    if dataloader == "dali":
+        # DALI moved from the base install to the cuda extra.
+        pytest.importorskip("nvidia.dali")
     init()
     clean()
     if is_even:
