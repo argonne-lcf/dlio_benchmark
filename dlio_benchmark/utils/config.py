@@ -23,7 +23,7 @@ import logging
 from typing import Any, Dict, List, ClassVar, Union
 
 from dlio_benchmark.common.constants import MODULE_CONFIG
-from dlio_benchmark.common.enumerations import StorageType, FormatType, Shuffle, ReadType, FileAccess, Compression, \
+from dlio_benchmark.common.enumerations import Model, StorageType, FormatType, Shuffle, ReadType, FileAccess, Compression, \
     FrameworkType, \
     DataLoaderType, Profiler, DataLoaderSampler, CheckpointLocationType, CheckpointMechanismType, CheckpointModeType
 from dlio_benchmark.utils.utility import DLIOMPI, get_trace_name, utcnow
@@ -42,7 +42,8 @@ class ConfigArguments:
 
     # command line argument
     # Framework to use
-    model: str = "default"
+    model: Model = Model.DEFAULT
+    model_name: str = Model.DEFAULT.value
     framework: FrameworkType = FrameworkType.TENSORFLOW
     # Dataset format, such as PNG, JPEG
     format: FormatType = FormatType.TFRECORD
@@ -87,6 +88,8 @@ class ConfigArguments:
     read_threads: int = 1
     dont_use_mmap: bool = False
     computation_threads: int = 1
+    iter_time: float = 0.0
+    compute: bool = False
     computation_time: ClassVar[Dict[str, Any]] = {}
     preprocess_time: ClassVar[Dict[str, Any]] = {}
     prefetch_size: int = 2
@@ -284,23 +287,41 @@ class ConfigArguments:
         if DFTRACER_ENABLE and dlp_logger:
             dlp_logger.finalize()
 
+    def validate_native_compute(self):
+        if (self.do_train and self.compute and self.comm_size > 1
+                and self.model not in (Model.DEFAULT, Model.SLEEP)):
+            raise ValueError(
+                "Native compute with multiple MPI ranks is not supported because "
+                "parameter and gradient synchronization are not implemented. "
+                "Run with one rank or set workload.train.compute=false."
+            )
+
     @dlp.log
     def validate(self):
         """ validate whether the parameters are set correctly"""
         if (self.do_profiling == True) and (self.profiler == Profiler('darshan')):
             if ('LD_PRELOAD' not in os.environ or os.environ["LD_PRELOAD"].find("libdarshan") == -1):
                 raise Exception("Please set darshan runtime library in LD_PRELOAD")
-        if self.format is FormatType.TFRECORD and (self.data_loader is DataLoaderType.PYTORCH):
+        if (self.format is FormatType.TFRECORD
+                and self.data_loader in (DataLoaderType.PYTORCH, DataLoaderType.LOAD_MEM)):
             raise Exception(f"{self.framework} support for tfrecord is not implemented for {self.data_loader}.")
+        if (self.data_loader is DataLoaderType.LOAD_MEM and self.do_train and self.epochs > 1
+                and self.seed_change_epoch
+                and (self.file_shuffle is not Shuffle.OFF or self.sample_shuffle is not Shuffle.OFF)):
+            raise ValueError(
+                "load_mem cannot honor epoch-dependent file or sample shuffling; "
+                "disable shuffling or train.seed_change_epoch, or use the pytorch loader."
+            )
         if (self.framework == FrameworkType.TENSORFLOW and self.data_loader == DataLoaderType.PYTORCH) or (
                 self.framework == FrameworkType.PYTORCH and self.data_loader == DataLoaderType.TENSORFLOW):
             raise Exception("Imcompatible between framework and data_loader setup.")
-        if len(self.file_list_train) != self.num_files_train:
-            raise Exception(
-                f"Expected {self.num_files_train} training files but {len(self.file_list_train)} found. Ensure data was generated correctly.")
-        if len(self.file_list_eval) != self.num_files_eval:
-            raise Exception(
-                f"Expected {self.num_files_eval} evaluation files but {len(self.file_list_eval)} found. Ensure data was generated correctly.")
+        if self.data_loader is not DataLoaderType.SYNTHETIC:
+            if len(self.file_list_train) != self.num_files_train:
+                raise Exception(
+                    f"Expected {self.num_files_train} training files but {len(self.file_list_train)} found. Ensure data was generated correctly.")
+            if len(self.file_list_eval) != self.num_files_eval:
+                raise Exception(
+                    f"Expected {self.num_files_eval} evaluation files but {len(self.file_list_eval)} found. Ensure data was generated correctly.")
         if self.data_loader_classname is not None and self.data_loader_sampler is None:
             raise Exception(
                 f"For custom data loaders workload.reader.data_loader_sampler needs to be defined as iter or index.")
@@ -327,6 +348,19 @@ class ConfigArguments:
                 raise Exception("To perform subset Checkpointing, please set a target data parallelism: workload.parallelism.data.")
             elif self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism < self.comm_size:
                 raise Exception(f"Comm size: {self.comm_size} is larger than 3D parallelism size: {self.data_parallelism * self.tensor_parallelism * self.pipeline_parallelism}")
+
+        self.validate_native_compute()
+
+        if (self.do_train and self.compute and self.model in (Model.DEFAULT, Model.SLEEP)
+                and not self.computation_time):
+            raise Exception(f"workload.model.name is not set and workload.train.computation_time is not set. Please set one of them.")
+
+        if self.do_checkpoint and self.compute and self.model not in (Model.DEFAULT, Model.SLEEP):
+            raise ValueError(
+                "Checkpointing native model instances is not supported. "
+                "Use the default or sleep model for synthetic checkpointing."
+            )
+
         if self.checkpoint_mode == CheckpointModeType.DEFAULT:
             if self.comm_size % (self.pipeline_parallelism * self.tensor_parallelism) != 0:
                 raise Exception(f"Number of processes {self.comm_size} is not a multiple of model parallelism size: {self.pipeline_parallelism * self.tensor_parallelism}")
@@ -481,10 +515,11 @@ class ConfigArguments:
                 self.resized_image = np.random.randint(255, size=(self.max_dimension, self.max_dimension), dtype=np.uint8)
             self.file_list_train = file_list_train
             self.file_list_eval = file_list_eval
-            self.num_files_eval = len(file_list_eval)
-            self.num_files_train = len(file_list_train)
-            self.total_samples_train = self.num_samples_per_file * len(self.file_list_train)
-            self.total_samples_eval = self.num_samples_per_file * len(self.file_list_eval)
+            if self.data_loader is not DataLoaderType.SYNTHETIC:
+                self.num_files_eval = len(file_list_eval)
+                self.num_files_train = len(file_list_train)
+            self.total_samples_train = self.num_samples_per_file * self.num_files_train
+            self.total_samples_eval = self.num_samples_per_file * self.num_files_eval
             # _train() expects the same number of steps per epoch on every rank:
             # the ranks meet at a barrier in every step. If the samples do not
             # divide evenly, one rank runs fewer steps and the others wait at
@@ -515,8 +550,10 @@ class ConfigArguments:
         if self.data_loader_sampler is None and self.data_loader_classname is None:
             if self.data_loader == DataLoaderType.TENSORFLOW:
                 self.data_loader_sampler = DataLoaderSampler.ITERATIVE
-            elif self.data_loader in [DataLoaderType.PYTORCH, DataLoaderType.DAOS_PYTORCH, DataLoaderType.DALI]:
+            elif self.data_loader in [DataLoaderType.PYTORCH, DataLoaderType.DAOS_PYTORCH, DataLoaderType.DALI, DataLoaderType.LOAD_MEM]:
                 self.data_loader_sampler = DataLoaderSampler.INDEX
+            elif self.data_loader == DataLoaderType.SYNTHETIC:
+                self.data_loader_sampler = DataLoaderSampler.ITERATIVE
         if self.data_loader_classname is not None:
             from dlio_benchmark.data_loader.base_data_loader import BaseDataLoader
             classname = self.data_loader_classname.split(".")[-1]
@@ -664,23 +701,39 @@ class ConfigArguments:
         # reads its own block of the shuffled list. The PyTorch loader builds
         # its readers before the first epoch and keeps the file order of that
         # epoch.
-        if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
-            if self.file_shuffle is not Shuffle.OFF:
-                if self.seed_change_epoch:
-                    np.random.seed(self.seed + epoch_number)
-                else:
-                    np.random.seed(self.seed)
-                np.random.shuffle(self.file_list_train) 
-                np.random.shuffle(self.file_list_eval)
-        if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
-            self.train_file_map, local_train_sample_sum = self.build_sample_map_iter(self.file_list_train, self.total_samples_train,
-                                                             epoch_number)
-            self.val_file_map, local_eval_sample_sum = self.build_sample_map_iter(self.file_list_eval, self.total_samples_eval, epoch_number)
-        elif self.data_loader_sampler == DataLoaderSampler.INDEX:
-            self.train_global_index_map, local_train_sample_sum = self.get_global_map_index(self.file_list_train, self.total_samples_train,
-                                                             epoch_number)
-            self.val_global_index_map, local_eval_sample_sum = self.get_global_map_index(self.file_list_eval, self.total_samples_eval,
-                                                             epoch_number)
+        if self.data_loader == DataLoaderType.SYNTHETIC:
+            def rank_sample_sum(total_samples):
+                samples_per_proc = int(math.ceil(total_samples / self.comm_size))
+                start = self.my_rank * samples_per_proc
+                end = min((self.my_rank + 1) * samples_per_proc - 1, total_samples - 1)
+                if start > end:
+                    return 0
+                return (start + end) * (end - start + 1) // 2
+
+            local_train_sample_sum = rank_sample_sum(self.total_samples_train)
+            local_eval_sample_sum = rank_sample_sum(self.total_samples_eval)
+        else:
+            if self.data_loader_sampler in (DataLoaderSampler.ITERATIVE, DataLoaderSampler.INDEX):
+                # load_mem caches the first epoch; do not reshuffle the already
+                # permuted list on later epochs when the seed is fixed.
+                cached_fixed_order = (self.data_loader is DataLoaderType.LOAD_MEM
+                                      and epoch_number > 1 and not self.seed_change_epoch)
+                if self.file_shuffle is not Shuffle.OFF and not cached_fixed_order:
+                    if self.seed_change_epoch:
+                        np.random.seed(self.seed + epoch_number)
+                    else:
+                        np.random.seed(self.seed)
+                    np.random.shuffle(self.file_list_train)
+                    np.random.shuffle(self.file_list_eval)
+            if self.data_loader_sampler == DataLoaderSampler.ITERATIVE:
+                self.train_file_map, local_train_sample_sum = self.build_sample_map_iter(self.file_list_train, self.total_samples_train,
+                                                                 epoch_number)
+                self.val_file_map, local_eval_sample_sum = self.build_sample_map_iter(self.file_list_eval, self.total_samples_eval, epoch_number)
+            elif self.data_loader_sampler == DataLoaderSampler.INDEX:
+                self.train_global_index_map, local_train_sample_sum = self.get_global_map_index(self.file_list_train, self.total_samples_train,
+                                                                 epoch_number)
+                self.val_global_index_map, local_eval_sample_sum = self.get_global_map_index(self.file_list_eval, self.total_samples_eval,
+                                                                 epoch_number)
         global_train_sample_sum = DLIOMPI.get_instance().reduce(local_train_sample_sum)
         global_eval_sample_sum = DLIOMPI.get_instance().reduce(local_eval_sample_sum)        
         if self.my_rank == 0:
@@ -759,6 +812,8 @@ def GetConfig(args, key):
             value = args.multiprocessing_context
         elif keys[1] == "data_loader":
             value = args.data_loader
+        elif keys[1] == "iter_time":
+            value = args.iter_time
         elif keys[1] == "data_loader_classname":
             value = args.data_loader_classname
         elif keys[1] == "data_loader_sampler":
@@ -806,6 +861,8 @@ def GetConfig(args, key):
             value = args.computation_time.get("stdev", None)
         elif keys[1] == "seed":
             value = args.seed
+        elif keys[1] == "compute":
+            value = args.compute
 
     if len(keys) > 1 and keys[0] == "evaluation":
         if keys[1] == "eval_time":
@@ -855,7 +912,7 @@ def GetConfig(args, key):
 
     if len(keys) > 1 and keys[0] == "model":
         if keys[1] == "name":
-            value = args.model
+            value = args.model_name
         elif keys[1] == "type":
             value = args.model_type
         elif keys[1] == "model_size_bytes":
@@ -1014,6 +1071,11 @@ def LoadConfig(args, config):
             args.multiprocessing_context = reader['multiprocessing_context']
         if 'data_loader' in reader:
             args.data_loader = DataLoaderType(reader['data_loader'])
+        if 'iter_time' in reader:
+            iter_time = float(reader['iter_time'])
+            if not math.isfinite(iter_time) or iter_time < 0:
+                raise ValueError('reader.iter_time must be a finite non-negative number of seconds')
+            args.iter_time = iter_time
         if 'data_loader_classname' in reader:
             args.data_loader_classname = reader['data_loader_classname']
         if 'data_loader_sampler' in reader:
@@ -1093,6 +1155,8 @@ def LoadConfig(args, config):
             args.computation_time["stdev"] = config['train']['computation_time_stdev']
         if 'seed' in config['train']:
             args.seed = config['train']['seed']
+        if 'compute' in config['train']:
+            args.compute = config['train']['compute']
 
     if 'evaluation' in config:
         args.eval_time = {}
@@ -1166,7 +1230,16 @@ def LoadConfig(args, config):
 
     if 'model' in config:
         if 'name' in config['model']:
-            args.model = config['model']['name']
+            args.model_name = config['model']['name']
+            try:
+                args.model = Model(config['model']['name'])
+            except ValueError as error:
+                if args.compute:
+                    raise ValueError(
+                        f"Unsupported workload.model.name: {config['model']['name']}"
+                    ) from error
+                # Legacy model names still select simulated compute.
+                args.model = Model.SLEEP
         if 'type' in config['model']:
             args.model_type = config['model']['type']
         if 'model_size_bytes' in config['model']:

@@ -216,6 +216,10 @@ class TorchDataLoader(BaseTorchDataLoader):
     def __init__(self, format_type, dataset_type, epoch_number):
         super().__init__(format_type, dataset_type, epoch_number, DataLoaderType.PYTORCH)
 
+    def iter_batches(self):
+        """Return raw DataLoader batches without next()'s pipeline lifecycle."""
+        return iter(self._dataset)
+
     def get_dataset(self) -> Dataset:
         return TorchDataset(self.format_type, self.dataset_type, self.epoch_number, self.num_samples,
                             self.read_threads, self.batch_size)

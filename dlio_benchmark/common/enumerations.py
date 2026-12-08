@@ -112,6 +112,19 @@ class FrameworkType(Enum):
     def __str__(self):
         return self.value
 
+class Model(Enum):
+    """
+    Different Model Architectures
+    """
+    RESNET = 'resnet50'
+    UNET= 'unet3d'
+    BERT = 'bert'
+    SLEEP = 'sleep'
+    DEFAULT = 'default'
+
+    def __str__(self):
+        return self.value
+
 class ComputationType(Enum):
     """
     Different Computation Type for training loop.
@@ -176,6 +189,7 @@ class DataLoaderType(Enum):
     NONE='none'
     SYNTHETIC='synthetic'
     DAOS_PYTORCH="daos_pytorch"
+    LOAD_MEM='load_mem'
     
     def __str__(self):
         return self.value

@@ -71,7 +71,8 @@ jobs:
           python -m venv ${VENV_PATH}
           source ${VENV_PATH}/bin/activate
           pip install --upgrade pip
-          pip install .[test]
+          pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install ".[cpu,cuda,test]"
       - name: Install DLIO via requirements.txt
         if: matrix.venv == 'via-reqs' && steps.cache-modules.outputs.cache-hit != 'true'
         run: |
@@ -79,7 +80,16 @@ jobs:
           python -m venv ${VENV_PATH}
           source ${VENV_PATH}/bin/activate
           pip install --upgrade pip
+          pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-test.txt
+      - name: test_compute_core
+        run: |
+          source ${VENV_PATH}/bin/activate
+          pytest tests/compute_framework_test.py tests/framework_batch_test.py tests/load_mem_data_loader_test.py tests/synthetic_data_loader_test.py -v
+      - name: test_fileless_synthetic
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_benchmark_test.py -k test_fileless_synthetic -v
       - name: test_ai_logging
         env:
           DFTRACER_INC_METADATA: 1

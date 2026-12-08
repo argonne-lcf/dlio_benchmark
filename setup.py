@@ -23,7 +23,6 @@ core_deps = [
 ]
 x86_deps = [
     f"hydra-core>={HYDRA_VERSION}",
-    "nvidia-dali-cuda120>=1.34.0",
     "tensorflow>=2.13.1",
     "torch>=2.2.0",
     "torchaudio",
@@ -40,8 +39,17 @@ if "ppc" in sysconfig.get_platform():
 else:
     deps.extend(x86_deps)
 
+# Keep package metadata PyPI-compatible. The documented two-step installation
+# selects the backend-specific wheel from PyTorch's official package index.
+def pytorch_deps():
+    return ["torch==2.5.1", "torchaudio==2.5.1", "torchvision==0.20.1"]
+
+
 extras = {
     "test": test_deps,
+    "cpu": pytorch_deps(),
+    "cuda": pytorch_deps() + ["nvidia-dali-cuda120>=1.34.0"],
+    "rocm": pytorch_deps(),
     "dftracer": [
         "dftracer>=2.2.0,<2.3.0",
     ],
@@ -103,10 +111,6 @@ setup(
         "dlio_benchmark.configs.hydra.job_logging": ["*.yaml"],
         "dlio_benchmark.configs.workload": ["*.yaml"],
     },
-    dependency_links=[
-        "https://download.pytorch.org/whl/cpu",
-        "https://developer.download.nvidia.com/compute/redist",
-    ],
     install_requires=deps,
     tests_require=test_deps,
     extras_require=extras,
