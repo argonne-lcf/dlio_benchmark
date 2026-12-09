@@ -33,6 +33,43 @@ cd dlio_benchmark/
 pip install .[dftracer]
 ```
 
+### PyTorch CPU, CUDA, or ROCm installation
+
+Pre-install the tested PyTorch release from the wheel index for your hardware,
+then install DLIO with the matching extra:
+
+```bash
+# CPU-only PyTorch
+python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install '.[cpu]'
+
+# NVIDIA: CUDA 12.4 (also installs NVIDIA DALI)
+python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+python -m pip install '.[cuda]'
+
+# AMD: ROCm 6.2
+python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/rocm6.2
+python -m pip install '.[rocm]'
+```
+
+The extras pin PyTorch 2.5.1, torchvision 0.20.1, and torchaudio 2.5.1 (`cpu`
+and `rocm` have the same dependency pins; `cuda` additionally requests
+`nvidia-dali-cuda120>=1.34.0`), while the wheel index passed via `--index-url`
+in the first command chooses which PyTorch build is installed. Installing
+PyTorch in a separate step with `--index-url` matches CI, avoids exposing
+non-PyTorch packages to PyTorch's index, and works consistently across both
+`pip` and `uv`. Without that first step, pip takes PyTorch from PyPI, whose
+Linux wheels are CUDA builds. Use one hardware extra per environment. Your GPU
+and driver must support the selected CUDA or ROCm version.
+
+The base install retains the original unpinned PyTorch dependencies and no
+longer includes DALI; select DALI with the `cuda` extra. `requirements.txt`
+retains the original dependency list and indexes from `main`, including its
+legacy `nvidia-dali-cuda110>=1.34.0` requirement, so installing that file still
+requests DALI independently of the package extra. Use the two-step commands
+above when you need a specific PyTorch build. For a CPU test environment,
+replace `'.[cpu]'` with `'.[cpu,test]'`.
+
 ## Container
 ```bash
 git clone https://github.com/argonne-lcf/dlio_benchmark
@@ -162,7 +199,18 @@ The YAML file is loaded through hydra (https://hydra.cc/). The default setting a
 
 * Storage backend support: we support local filesystem, AWS S3, and AIStore as storage backends. Other storage backends can be extended.
 
-* Data Loader support: we support reading datasets using TensorFlow tf.data data loader, PyTorch DataLoader, and a set of custom data readers implemented in ./reader. For TensorFlow tf.data data loader, PyTorch DataLoader  
+* Native compute: Set `++workload.train.compute=true` and a native `workload.model.name` to run a framework model on each loaded batch: training batches run the forward pass, loss and optimizer step, and evaluation batches run the forward pass and loss without updating the model. No model architectures are registered yet, so every native model name is currently rejected; the training path is in place for them. Native compute runs on one MPI rank only, because gradients are not synchronized across ranks, and cannot be combined with checkpointing. The default `compute=false` keeps the simulated `train.computation_time` behavior; with `compute=true` and the `default` or `sleep` model, compute is also simulated and `train.computation_time` must be set.
+
+* Data Loader support: we support reading datasets using TensorFlow tf.data data loader, PyTorch DataLoader, Load Memory DataLoader, and a set of custom data readers implemented in ./reader.
+  - **PyTorch DataLoader**: Standard PyTorch data loading with multi-threaded workers and prefetching
+  - **TensorFlow DataLoader**: TensorFlow tf.data pipeline for efficient data loading
+  - **Load Memory DataLoader** (`load_mem`): Preloads entire dataset into memory using PyTorch DataLoader, then serves batches from RAM. Useful for:
+    - Benchmarking pure compute performance by eliminating I/O overhead
+    - Small datasets that fit in memory
+    - Repeated epoch training where data can be cached
+    - Usage: Set `++workload.reader.data_loader=load_mem` in your configuration. Set `++workload.reader.iter_time=<seconds>` to add a per-batch data-loading delay to each `load_mem` or `synthetic` batch (default `0`).
+    - Limits: each rank keeps all of its batches in memory. Because `load_mem` reads through the PyTorch DataLoader, TFRecord is not supported. It serves the batches cached in the first epoch, so shuffling that changes every epoch (`file_shuffle` or `sample_shuffle` not `off` with `train.seed_change_epoch=True`, the default) is rejected when training for more than one epoch; with `seed_change_epoch=False`, every epoch uses the first epoch's order. Cached batches are pinned only when `reader.pin_memory` is set and CUDA is available.
+  - **Synthetic DataLoader** (`synthetic`): Generates zero-filled batches, shaped and typed like the configured samples, without any I/O. Useful for testing framework overhead. It needs no dataset on disk (`generate_data` can stay off): the number of steps comes from the configured file and sample counts, and every rank runs the same number. Each batch waits for `reader.iter_time` seconds (default `0`) before being returned; the wait is recorded as data-loading time. With a native model, each batch also carries class-0 targets.
   - We have complete support for tfrecord format in TensorFlow data loader. 
   - For npz, jpg, jpeg, hdf5, we currently only support one sample per file case. In other words, each sample is stored in an independent file. Multiple samples per file case will be supported in future. 
 

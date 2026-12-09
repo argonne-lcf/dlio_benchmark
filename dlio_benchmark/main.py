@@ -33,7 +33,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 
 from dlio_benchmark.checkpointing.checkpointing_factory import CheckpointingFactory
 from dlio_benchmark.common.constants import MODULE_DLIO_BENCHMARK
-from dlio_benchmark.common.enumerations import DatasetType, MetadataType
+from dlio_benchmark.common.enumerations import DatasetType, MetadataType, Model, DataLoaderType
 from dlio_benchmark.utils.utility import utcnow, DLIOMPI, Profile, dft_ai, DLIOLogger
 from dlio_benchmark.utils.statscounter import StatsCounter
 from dlio_benchmark.utils.config import LoadConfig, ConfigArguments, GetConfig
@@ -69,8 +69,6 @@ class DLIOBenchmark(object):
         t0 = time()
         self.args = ConfigArguments.get_instance()
         LoadConfig(self.args, cfg)
-        self.storage = StorageFactory().get_storage(self.args.storage_type, self.args.storage_root,
-                                                    self.args.framework)
 
         self.output_folder = self.args.output_folder
         os.makedirs(self.args.output_folder, mode=0o755, exist_ok=True)
@@ -79,10 +77,20 @@ class DLIOBenchmark(object):
         self.comm_size = self.args.comm_size = DLIOMPI.get_instance().size()
         self.data_folder = self.args.data_folder
         self.storage_root = self.args.storage_root
+        self.args.validate_native_compute()
+        run_native = (
+            self.args.compute
+            and (self.args.do_train or self.args.do_eval)
+            and not self.args.generate_only
+            and not self.args.checkpoint_only
+        )
+        model_enum = self.args.model if run_native else Model.DEFAULT
+        self.framework = FrameworkFactory().get_framework(self.args.framework,
+                                                          self.args.do_profiling, model_enum)
+        self.storage = StorageFactory().get_storage(self.args.storage_type, self.args.storage_root,
+                                                    self.args.framework)
         if self.args.storage_root:
             self.storage.create_namespace(exist_ok=True)
-        self.framework = FrameworkFactory().get_framework(self.args.framework,
-                                                          self.args.do_profiling)
 
         # Delete previous logfile
         if self.my_rank == 0:
@@ -174,7 +182,7 @@ class DLIOBenchmark(object):
         file_list_train = []
         file_list_eval = []
         num_subfolders = 0
-        if self.args.do_train:
+        if self.args.do_train and self.args.data_loader != DataLoaderType.SYNTHETIC:
             for dataset_type in [DatasetType.TRAIN, DatasetType.VALID]:
                 if dataset_type == DatasetType.TRAIN:
                     num_subfolders = self.num_subfolders_train
@@ -248,7 +256,7 @@ class DLIOBenchmark(object):
             self.stats.eval_batch_loaded(epoch, step)
             eval_time = self.eval_time
             self.stats.start_compute()
-            self.framework.compute(batch, epoch, step, eval_time)
+            self.framework.evaluate(batch, epoch, step, eval_time)
             self.stats.eval_batch_processed(epoch, step)
             step += 1
             self.stats.start_loading()
@@ -455,6 +463,7 @@ class DLIOBenchmark(object):
 
         global dftracer, dftracer_initialize, dftracer_finalize
 
+        self.framework.finalize()
         self.comm.barrier()
         if self.checkpointing_mechanism:
             self.checkpointing_mechanism.finalize()
