@@ -41,9 +41,17 @@ class SyntheticDataLoader(BaseDataLoader):
         # each sample is resized_image with shape (H, W), collated into (B, H, W).
         # Use resized_image.shape and dtype directly so this works for any
         # dimensionality and sample type.
+        try:
+            sample = torch.as_tensor(self._args.resized_image)
+        except TypeError as exc:
+            raise ValueError(
+                "The synthetic data loader does not support NumPy dtype "
+                f"{self._args.resized_image.dtype}; choose a PyTorch-compatible dtype."
+            ) from exc
+
         self.zero_batch = torch.zeros(
             (self.batch_size, *shape),
-            dtype=torch.as_tensor(self._args.resized_image).dtype,
+            dtype=sample.dtype,
         )
         # A native model needs targets as well as inputs: class 0 for every
         # sample. Simulated compute keeps the bare input batch.

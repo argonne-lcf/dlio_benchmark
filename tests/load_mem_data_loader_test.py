@@ -224,3 +224,46 @@ def test_next_skips_sleep_when_iter_time_is_zero(loader, monkeypatch):
 
     assert len(list(loader.next())) == 1
     assert sleep_calls == []
+
+
+def test_empty_next_advances_epoch_and_updates_tracers(loader, caplog, monkeypatch):
+    from dlio_benchmark.data_loader import load_mem_data_loader as module
+
+    loader._torch_loader.iter_batches.return_value = iter(())
+    loader._args.iter_time = 0.125
+    events = []
+
+    def tracked_iter(iterable):
+        events.append("fetch.enter")
+        for batch in iterable:
+            events.append("fetch.batch")
+            yield batch
+        events.append("fetch.exit")
+
+    monkeypatch.setattr(module.dft_ai.dataloader.fetch, "iter", tracked_iter)
+    monkeypatch.setattr(module.time, "sleep", lambda value: events.append(("sleep", value)))
+    monkeypatch.setattr(module.dft_ai, "update", lambda **kwargs: events.append(("ai", kwargs)))
+    monkeypatch.setattr(module.dlp, "update", lambda **kwargs: events.append(("dlp", kwargs)))
+
+    with caplog.at_level(logging.WARNING, logger="DLIO"):
+        assert list(loader.next()) == []
+        assert loader.epoch_number == 2
+        assert list(loader.next()) == []
+        assert loader.epoch_number == 3
+
+    loader._torch_loader.read.assert_called_once_with()
+    loader._torch_loader.iter_batches.assert_called_once_with()
+    assert events == [
+        "fetch.enter",
+        "fetch.exit",
+        ("dlp", {"epoch": 2}),
+        ("ai", {"epoch": 2}),
+        "fetch.enter",
+        "fetch.exit",
+        ("dlp", {"epoch": 3}),
+        ("ai", {"epoch": 3}),
+    ]
+    assert caplog.record_tuples == [
+        ("DLIO", logging.WARNING, "No preloaded batches are available for iteration."),
+        ("DLIO", logging.WARNING, "No preloaded batches are available for iteration."),
+    ]

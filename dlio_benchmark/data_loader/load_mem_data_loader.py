@@ -107,7 +107,6 @@ class LoadMemDataLoader(BaseDataLoader):
 
         if not self._preloaded_batches:
             self.logger.warning("No preloaded batches are available for iteration.")
-            return
 
         # Same event shape as TorchDataLoader.next(): one dataloader fetch per
         # step, with the iter_time stall counted as fetch time.
