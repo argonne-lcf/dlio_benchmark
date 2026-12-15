@@ -15,7 +15,9 @@
    limitations under the License.
 """
 
-from dlio_benchmark.common.enumerations import FrameworkType
+from typing import Optional
+
+from dlio_benchmark.common.enumerations import FrameworkType, Model
 from dlio_benchmark.common.error_code import ErrorCodes
 
 
@@ -24,12 +26,12 @@ class FrameworkFactory(object):
         pass
 
     @staticmethod
-    def get_framework(framework_type, profiling):
+    def get_framework(framework_type, profiling, model: Optional[Model] = None):
         if framework_type == FrameworkType.TENSORFLOW:
             from dlio_benchmark.framework.tf_framework import TFFramework
-            return TFFramework.get_instance(profiling)
+            return TFFramework.get_instance(profiling, model)
         elif framework_type == FrameworkType.PYTORCH:
             from dlio_benchmark.framework.torch_framework import TorchFramework
-            return TorchFramework.get_instance(profiling)
+            return TorchFramework.get_instance(profiling, model)
         else:
             raise Exception(str(ErrorCodes.EC1001))

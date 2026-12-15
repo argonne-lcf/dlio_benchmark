@@ -207,6 +207,14 @@ class BaseTorchDataLoader(BaseDataLoader):
         dlp.update(epoch=self.epoch_number)
         dft_ai.update(epoch=self.epoch_number)
 
+    def iter_batches(self):
+        """Yield the DataLoader's batches without dataloader fetch events.
+
+        For loaders that cache these batches (load_mem): the caching pass is
+        not a training step, so it must not emit fetch events or step tags.
+        """
+        yield from self._dataset
+
     @dlp.log
     def finalize(self):
         pass

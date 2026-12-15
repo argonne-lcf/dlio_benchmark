@@ -46,6 +46,7 @@ Notes:
 """
 
 #!/usr/bin/env python
+import json
 import uuid
 import pytest
 import os
@@ -192,6 +193,85 @@ def test_ai_logging_train(setup_test_env, framework, num_data, batch_size):
     print(f"Global item count: {global_item_count}, preprocess count: {global_preprocess_count}")
     assert global_item_count       >= expected_total_iters, f"Expected at least {expected_total_iters} item events globally, got {global_item_count}"
     assert global_preprocess_count >= expected_total_iters, f"Expected at least {expected_total_iters} preprocess events globally, got {global_preprocess_count}"
+
+def step_tags(path):
+    """Return the step tags of fetch.iter and compute events per epoch, in trace order."""
+    tags = {"fetch_iter": {}, "compute": {}}
+    with open(path, mode="r") as f:
+        for line in f:
+            line = line.strip().rstrip(",")
+            if not line.startswith("{"):
+                continue
+            event = json.loads(line)
+            if event.get("cat") == "dataloader" and event.get("name") == "fetch.iter":
+                kind = "fetch_iter"
+            elif event.get("cat") == "compute" and event.get("name") == "compute":
+                kind = "compute"
+            else:
+                continue
+            args = event.get("args", {})
+            tags[kind].setdefault(args.get("epoch"), []).append(args.get("step"))
+    return tags
+
+
+@pytest.mark.timeout(TEST_TIMEOUT_SECONDS, method="thread")
+@pytest.mark.parametrize("data_loader, generate_data", [
+    ("load_mem", True),
+    # synthetic reads no files, so it must run without a dataset on disk
+    ("synthetic", False),
+])
+def test_ai_logging_train_in_memory_loaders(setup_test_env, data_loader, generate_data):
+    """load_mem and synthetic emit one fetch.iter per training step, like pytorch.
+
+    The preload pass of load_mem must not add fetch events, and every fetch and
+    compute event carries the step it belongs to.
+    """
+    storage_root = setup_test_env
+    num_epochs = 2
+    batch_size = 2
+    num_data_pp = 8
+    total_data = num_data_pp * NUM_PROCS
+    steps = num_data_pp // batch_size
+
+    overrides = [
+        "++workload.framework=pytorch",
+        f"++workload.reader.data_loader={data_loader}",
+        "++workload.reader.iter_time=0.01",
+        "++workload.dataset.format=npz",
+        "++workload.workflow.train=True",
+        "++workload.workflow.evaluation=False",
+        f"++workload.workflow.generate_data={generate_data}",
+        f"++workload.output.folder={storage_root}",
+        f"++workload.dataset.data_folder={storage_root}/data",
+        f"++workload.dataset.num_files_train={total_data}",
+        "++workload.dataset.num_files_eval=0",
+        "++workload.dataset.num_subfolders_train=0",
+        "++workload.dataset.num_subfolders_eval=0",
+        f"++workload.train.epochs={num_epochs}",
+        f"++workload.reader.batch_size={batch_size}",
+    ]
+
+    run_mpi_benchmark(overrides, num_procs=NUM_PROCS)
+
+    paths = glob.glob(os.path.join(storage_root, "*.pfw"))
+    assert len(paths) > 0, "No pfw files found"
+    rank_traces = get_rank_trace_files(paths, NUM_PROCS)
+    assert len(rank_traces) == NUM_PROCS
+
+    for rank, trace_path in rank_traces.items():
+        count = check_ai_events(path=trace_path)
+        print(f"[Rank {rank}] AI events count:", count)
+        assert count["train"] == num_epochs, f"Rank {rank}: Expected {num_epochs} train events, got {count['train']}"
+        expected_iters = num_epochs * steps
+        assert count["fetch_iter"] == expected_iters, f"Rank {rank}: Expected {expected_iters} fetch_iter events, got {count['fetch_iter']}"
+        assert count["compute"] == expected_iters, f"Rank {rank}: Expected {expected_iters} compute events, got {count['compute']}"
+
+        tags = step_tags(trace_path)
+        print(f"[Rank {rank}] step tags:", tags)
+        for kind in ("fetch_iter", "compute"):
+            assert len(tags[kind]) == num_epochs, f"Rank {rank}: {kind} events span epochs {sorted(tags[kind], key=str)}"
+            for epoch, epoch_steps in tags[kind].items():
+                assert epoch_steps == list(range(1, steps + 1)), f"Rank {rank}: {kind} steps in epoch {epoch} are {epoch_steps}"
 
 @pytest.mark.timeout(TEST_TIMEOUT_SECONDS, method="thread")
 @pytest.mark.parametrize("framework, step, read_threads", [
