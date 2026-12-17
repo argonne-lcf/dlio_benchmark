@@ -667,19 +667,31 @@ class ConfigArguments:
                 np.random.shuffle(sample_list)
             sample_index = 0
             if num_files > 0:
-                files_per_rank = (num_files // self.comm_size) % num_files
-                file_index = self.my_rank * files_per_rank
+                # Split the files the way the tfrecord reader does. Every rank
+                # reads its own block of whole files front to back. Only the
+                # files left over when the files do not divide evenly among the
+                # ranks are shared, and those are dealt out sample by sample, so
+                # no sample is read by two ranks.
+                files_per_rank = num_files // self.comm_size
+                block_samples = files_per_rank * self.num_samples_per_file
+                first_block_sample = self.my_rank * block_samples
+                first_shared_sample = self.comm_size * block_samples
+                shared_samples = total_samples - first_shared_sample
                 for thread_index in range(num_threads):
                     process_thread_file_map[thread_index] = []
                 for sample in sample_list:
                     samples_sum += sample
                     thread_index = (sample_index // self.samples_per_thread) % num_threads
-                    abs_path = os.path.abspath(file_list[file_index])
+                    if sample_index < block_samples:
+                        read_sample = first_block_sample + sample_index
+                    else:
+                        shared_index = self.my_rank + (sample_index - block_samples) * self.comm_size
+                        read_sample = first_shared_sample + shared_index % shared_samples
+                    abs_path = os.path.abspath(file_list[read_sample // self.num_samples_per_file])
                     process_thread_file_map[thread_index].append((sample,
                                                 abs_path,
-                                                sample_index % self.num_samples_per_file))
+                                                read_sample % self.num_samples_per_file))
                     sample_index += 1
-                    file_index = (sample_index // self.num_samples_per_file) % num_files
         return process_thread_file_map, samples_sum
 
     @dlp.log

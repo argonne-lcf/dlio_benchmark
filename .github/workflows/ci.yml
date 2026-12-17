@@ -121,6 +121,11 @@ jobs:
         run: |
           source ${VENV_PATH}/bin/activate
           mpirun -np 2 pytest tests/dlio_file_shuffle_test.py -v
+      - name: test_iterative_sampler
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_iterative_sampler_test.py -v
+          mpirun -np 3 --oversubscribe pytest tests/dlio_iterative_sampler_test.py -v
       - name: test_daos_pytorch
         run: |
           source ${VENV_PATH}/bin/activate
