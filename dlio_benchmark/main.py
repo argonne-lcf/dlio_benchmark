@@ -85,74 +85,85 @@ class DLIOBenchmark(object):
             and not self.args.checkpoint_only
         )
         model_enum = self.args.model if run_native else Model.DEFAULT
-        self.framework = FrameworkFactory().get_framework(self.args.framework,
-                                                          self.args.do_profiling, model_enum)
-        self.storage = StorageFactory().get_storage(self.args.storage_type, self.args.storage_root,
-                                                    self.args.framework)
-        if self.args.storage_root:
-            self.storage.create_namespace(exist_ok=True)
+        self.framework = FrameworkFactory().get_framework(
+            self.args.framework, self.args.do_profiling, model_enum,
+            self.args.communication,
+        )
+        try:
+            self.storage = StorageFactory().get_storage(self.args.storage_type, self.args.storage_root,
+                                                        self.args.framework)
+            if self.args.storage_root:
+                self.storage.create_namespace(exist_ok=True)
 
-        # Delete previous logfile
-        if self.my_rank == 0:
-            if os.path.isfile(self.args.logfile_path):
-                os.remove(self.args.logfile_path)
-        self.comm.barrier()
-        # Configure the logging library
-        self.args.configure_dlio_logging(is_child=False)
-        self.logger = DLIOLogger.get_instance()
-        if dftracer_initialize:
-            dftracer = self.args.configure_dftracer(is_child=False, use_pid=False)
-        with Profile(name=f"{self.__init__.__qualname__}", cat=MODULE_DLIO_BENCHMARK):
-            mode = []
-            if self.args.generate_data:
-                mode += ["Generating data"]
-            if self.args.do_train:
-                mode += ["Training"]
-            if self.args.do_eval:
-                mode += ["Evaluation"]
-            if self.args.do_checkpoint:
-                mode += ["Checkpointing"]
-            if self.args.my_rank == 0:
-                self.logger.output(f"{utcnow()} Running DLIO [{' & '.join(mode)}] with {self.args.comm_size} process(es)")
-                try:
-                    self.logger.output(
-                        f"{utcnow()} Reading workload YAML config file '{hydra_cfg.runtime.config_sources[1]['path']}/workload/{hydra_cfg.runtime.choices.workload}.yaml'")
-                except:
-                    pass
-            self.generate_only = self.args.generate_only
-            self.do_profiling = self.args.do_profiling
+            # Delete previous logfile
+            if self.my_rank == 0:
+                if os.path.isfile(self.args.logfile_path):
+                    os.remove(self.args.logfile_path)
+            self.comm.barrier()
+            # Configure the logging library
+            self.args.configure_dlio_logging(is_child=False)
+            self.logger = DLIOLogger.get_instance()
+            if dftracer_initialize:
+                dftracer = self.args.configure_dftracer(is_child=False, use_pid=False)
+            with Profile(name=f"{self.__init__.__qualname__}", cat=MODULE_DLIO_BENCHMARK):
+                mode = []
+                if self.args.generate_data:
+                    mode += ["Generating data"]
+                if self.args.do_train:
+                    mode += ["Training"]
+                if self.args.do_eval:
+                    mode += ["Evaluation"]
+                if self.args.do_checkpoint:
+                    mode += ["Checkpointing"]
+                if self.args.my_rank == 0:
+                    self.logger.output(f"{utcnow()} Running DLIO [{' & '.join(mode)}] with {self.args.comm_size} process(es)")
+                    try:
+                        self.logger.output(
+                            f"{utcnow()} Reading workload YAML config file '{hydra_cfg.runtime.config_sources[1]['path']}/workload/{hydra_cfg.runtime.choices.workload}.yaml'")
+                    except:
+                        pass
+                self.generate_only = self.args.generate_only
+                self.do_profiling = self.args.do_profiling
 
-            self.data_generator = None
-            self.num_files_train = self.args.num_files_train
-            self.num_subfolders_train = self.args.num_subfolders_train
-            self.num_subfolders_eval = self.args.num_subfolders_eval
-            self.num_samples = self.args.num_samples_per_file
-            self.total_training_steps = self.args.total_training_steps
-            
-            self.epochs = self.args.epochs
-            self.batch_size = self.args.batch_size
-            self.computation_time = self.args.computation_time
+                self.data_generator = None
+                self.num_files_train = self.args.num_files_train
+                self.num_subfolders_train = self.args.num_subfolders_train
+                self.num_subfolders_eval = self.args.num_subfolders_eval
+                self.num_samples = self.args.num_samples_per_file
+                self.total_training_steps = self.args.total_training_steps
 
-            if self.do_profiling:
-                self.profiler = ProfilerFactory().get_profiler(self.args.profiler)
+                self.epochs = self.args.epochs
+                self.batch_size = self.args.batch_size
+                self.computation_time = self.args.computation_time
 
-            if self.args.generate_data:
-                self.data_generator = GeneratorFactory.get_generator(self.args.format)
-            # Checkpointing support
-            self.do_checkpoint = self.args.do_checkpoint
-            self.steps_between_checkpoints = self.args.steps_between_checkpoints
-            self.epochs_between_checkpoints = self.args.epochs_between_checkpoints
-            self.checkpoint_after_epoch = self.args.checkpoint_after_epoch
+                if self.do_profiling:
+                    self.profiler = ProfilerFactory().get_profiler(self.args.profiler)
 
-            # Evaluation support
-            self.do_eval = self.args.do_eval
-            self.num_files_eval = self.args.num_files_eval
+                if self.args.generate_data:
+                    self.data_generator = GeneratorFactory.get_generator(self.args.format)
+                # Checkpointing support
+                self.do_checkpoint = self.args.do_checkpoint
+                self.steps_between_checkpoints = self.args.steps_between_checkpoints
+                self.epochs_between_checkpoints = self.args.epochs_between_checkpoints
+                self.checkpoint_after_epoch = self.args.checkpoint_after_epoch
 
-            self.batch_size_eval = self.args.batch_size_eval
-            self.eval_time = self.args.eval_time
-            self.eval_after_epoch = self.args.eval_after_epoch
-            self.epochs_between_evals = self.args.epochs_between_evals
-        self.stats = StatsCounter()
+                # Evaluation support
+                self.do_eval = self.args.do_eval
+                self.num_files_eval = self.args.num_files_eval
+
+                self.batch_size_eval = self.args.batch_size_eval
+                self.eval_time = self.args.eval_time
+                self.eval_after_epoch = self.args.eval_after_epoch
+                self.epochs_between_evals = self.args.epochs_between_evals
+            self.stats = StatsCounter()
+        except BaseException:
+            # run_benchmark() only covers initialize() and run(). Release a process
+            # group this framework created, then re-raise the original error.
+            try:
+                self.framework.finalize()
+            except Exception:
+                pass
+            raise
 
     @dlp.log
     def initialize(self):
@@ -368,8 +379,11 @@ class DLIOBenchmark(object):
             self.stats.start_compute()
             self.framework.compute(batch, epoch, block_step, self.computation_time)
             self.stats.batch_processed(epoch, overall_step, block)
-            # This is the barrier to simulate allreduce. It is required to simulate the actual workloads.
-            self.comm.barrier()
+            # This barrier simulates the gradient all-reduce of the actual workloads.
+            # With DDP the backward pass already synchronized the ranks, and a second
+            # barrier would hide rank skew and add time a real job does not spend.
+            if getattr(self.framework, "gradient_sync", False) is not True:
+                self.comm.barrier()
             if self.do_checkpoint and (
                     self.steps_between_checkpoints >= 0) and overall_step == self.next_checkpoint_step:
                 self.stats.end_block(epoch, block, block_step)
@@ -491,10 +505,19 @@ class DLIOBenchmark(object):
 
 
 @hydra.main(version_base=None, config_path="configs", config_name="config")
-def run_benchmark(cfg: DictConfig):    
-    benchmark = DLIOBenchmark(cfg['workload'])
-    benchmark.initialize()
-    benchmark.run()
+def run_benchmark(cfg: DictConfig):
+    benchmark = DLIOBenchmark(cfg["workload"])
+    try:
+        benchmark.initialize()
+        benchmark.run()
+    except BaseException:
+        # The full benchmark finalizer assumes initialization completed.
+        # Preserve the primary failure even if local group teardown also fails.
+        try:
+            benchmark.framework.finalize()
+        except Exception:
+            pass
+        raise
     benchmark.finalize()
 
 def set_dftracer_initialize(status):

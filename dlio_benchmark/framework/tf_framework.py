@@ -30,7 +30,7 @@ from dlio_benchmark.common.enumerations import (
 from dlio_benchmark.framework.framework import Framework
 from dlio_benchmark.model.model_factory import ModelFactory
 from dlio_benchmark.profiler.profiler_factory import ProfilerFactory
-from dlio_benchmark.utils.utility import Profile, dft_ai
+from dlio_benchmark.utils.utility import DLIOMPI, Profile, dft_ai
 
 # DFTracer currently imports PyTorch/Triton while utility is initialized. Load
 # it before TensorFlow to avoid a Triton/TensorFlow initialization crash in
@@ -53,16 +53,26 @@ class TFFramework(Framework):
         self,
         profiling,
         model: Model = Model.SLEEP,
+        communication: bool = False,
     ):
         super().__init__()
         self.profiling = profiling
         self.reader_handler = None
         self.model_type = model
+        self.communication = communication
+        # The mode callers asked for; a one-rank run may turn communication off.
+        self._communication_requested = communication
         self.native_model = None
         self._model = None
         self._optimizer = None
         self._loss_function = None
         self._has_gpu = None
+
+        if model not in (Model.SLEEP, Model.DEFAULT) and DLIOMPI.get_instance().size() > 1:
+            raise NotImplementedError(
+                "Native TensorFlow model execution supports one MPI rank; "
+                "use PyTorch for multi-rank compute or disable train.compute."
+            )
 
         # Temporary behavior retained from the existing profiler integration.
         if profiling:
@@ -101,19 +111,17 @@ class TFFramework(Framework):
     def get_instance(
         profiling,
         model: Optional[Model] = None,
+        communication: Optional[bool] = None,
     ):
-        """Static access method."""
+        """Static access method; ``None`` arguments reuse whatever exists."""
         if TFFramework.__instance is None:
             TFFramework.__instance = TFFramework(
-                profiling, Model.SLEEP if model is None else model
+                profiling,
+                Model.SLEEP if model is None else model,
+                bool(communication),
             )
-        elif model is not None and not Framework._models_match(
-            TFFramework.__instance.model_type, model
-        ):
-            raise ValueError(
-                f"TFFramework is already initialized with {TFFramework.__instance.model_type}; "
-                f"cannot reuse it with {model}."
-            )
+        else:
+            Framework._check_reuse(TFFramework.__instance, model, communication)
         return TFFramework.__instance
 
     @dlp.log
