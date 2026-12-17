@@ -146,6 +146,10 @@ jobs:
           source ${VENV_PATH}/bin/activate
           mpirun -np 2 pytest -k test_checkpoint_ksm_config -v
           rm -rf data
+      - name: test_checkpoint_fsync_config
+        run: |
+          source ${VENV_PATH}/bin/activate
+          mpirun -np 2 pytest tests/dlio_checkpoint_fsync_test.py -v
       - name: test_checkpoint_step
         run: |
           source ${VENV_PATH}/bin/activate
