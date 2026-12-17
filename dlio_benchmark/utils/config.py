@@ -90,6 +90,7 @@ class ConfigArguments:
     dont_use_mmap: bool = False
     computation_threads: int = 1
     iter_time: float = 0.0
+    communication: bool = False
     compute: bool = False
     computation_time: ClassVar[Dict[str, Any]] = {}
     preprocess_time: ClassVar[Dict[str, Any]] = {}
@@ -288,6 +289,16 @@ class ConfigArguments:
         if DFTRACER_ENABLE and dlp_logger:
             dlp_logger.finalize()
 
+    @dlp.log
+    def validate_communication(self):
+        """Normalize communication before a framework may initialize DDP."""
+        if self.comm_size <= 1 and self.communication:
+            self.logger.warning(
+                f"{utcnow()} Forcing workload.train.communication=False because "
+                "the MPI world size is 1; distributed communication requires more than one rank."
+            )
+            self.communication = False
+
     def validate_native_compute(self):
         """Reject unsupported native-compute configurations early.
 
@@ -305,15 +316,26 @@ class ConfigArguments:
                 and not self.generate_only
                 and not self.checkpoint_only
                 and self.comm_size > 1):
-            raise ValueError(
-                "Native compute with multiple MPI ranks is not supported because "
-                "parameter and gradient synchronization are not implemented. "
-                "Run with one rank or set workload.train.compute=false."
-            )
+            # Several ranks train one model only when PyTorch DDP averages
+            # their gradients; otherwise each rank would train its own copy.
+            if self.framework != FrameworkType.PYTORCH:
+                raise ValueError(
+                    "Native compute with multiple MPI ranks is supported only with "
+                    "PyTorch and workload.train.communication=true. "
+                    "Run with one rank or set workload.train.compute=false."
+                )
+            if not self.communication:
+                raise ValueError(
+                    "Native compute with multiple MPI ranks needs "
+                    "workload.train.communication=true, so that gradients are "
+                    "synchronized across ranks. Run with one rank, enable "
+                    "communication, or set workload.train.compute=false."
+                )
 
     @dlp.log
     def validate(self):
         """ validate whether the parameters are set correctly"""
+        self.validate_communication()
         if (self.do_profiling == True) and (self.profiler == Profiler('darshan')):
             if ('LD_PRELOAD' not in os.environ or os.environ["LD_PRELOAD"].find("libdarshan") == -1):
                 raise Exception("Please set darshan runtime library in LD_PRELOAD")
@@ -893,6 +915,8 @@ def GetConfig(args, key):
             value = args.computation_time.get("stdev", None)
         elif keys[1] == "seed":
             value = args.seed
+        elif keys[1] == "communication":
+            value = args.communication
         elif keys[1] == "compute":
             value = args.compute
 
@@ -1190,6 +1214,8 @@ def LoadConfig(args, config):
             args.computation_time["stdev"] = config['train']['computation_time_stdev']
         if 'seed' in config['train']:
             args.seed = config['train']['seed']
+        if 'communication' in config['train']:
+            args.communication = config['train']['communication']
         if 'compute' in config['train']:
             args.compute = config['train']['compute']
 
@@ -1368,3 +1394,6 @@ def LoadConfig(args, config):
     if 'metric' in config:
         if 'au' in config['metric']:
             args.au = config['metric']['au']
+
+    # DLIOBenchmark constructs the framework before later workload validation.
+    args.validate_communication()

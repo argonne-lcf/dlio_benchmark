@@ -26,12 +26,13 @@ class FrameworkFactory(object):
         pass
 
     @staticmethod
-    def get_framework(framework_type, profiling, model: Optional[Model] = None):
+    def get_framework(framework_type, profiling, model: Optional[Model] = None,
+                      communication: Optional[bool] = None):
         if framework_type == FrameworkType.TENSORFLOW:
             from dlio_benchmark.framework.tf_framework import TFFramework
-            return TFFramework.get_instance(profiling, model)
+            return TFFramework.get_instance(profiling, model, communication)
         elif framework_type == FrameworkType.PYTORCH:
             from dlio_benchmark.framework.torch_framework import TorchFramework
-            return TorchFramework.get_instance(profiling, model)
+            return TorchFramework.get_instance(profiling, model, communication)
         else:
             raise Exception(str(ErrorCodes.EC1001))
