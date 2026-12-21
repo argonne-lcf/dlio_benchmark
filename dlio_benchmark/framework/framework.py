@@ -39,6 +39,36 @@ class DummyTraceObject(object):
 
 
 class Framework(ABC):
+    # True once the backend synchronizes gradients inside its train step (DDP).
+    # DLIO then skips the per-step barrier that stands in for the all-reduce.
+    gradient_sync = False
+
+    @staticmethod
+    def _check_reuse(instance, model, communication):
+        """Refuse to hand out the singleton for a different model or communication mode.
+
+        ``None`` means the caller does not care (storage asks this way), so it
+        always reuses the instance. An explicit mode is compared with the mode
+        the instance was requested with, not the effective one: a one-rank run
+        turns communication off but still serves a matching request.
+        """
+        name = type(instance).__name__
+        if model is not None and not Framework._models_match(instance.model_type, model):
+            raise ValueError(
+                f"{name} is already initialized with {instance.model_type}; "
+                f"cannot reuse it with {model}."
+            )
+        if communication is not None:
+            existing = getattr(
+                instance, "_communication_requested",
+                getattr(instance, "communication", False),
+            )
+            if bool(existing) != bool(communication):
+                raise ValueError(
+                    f"{name} is already initialized with communication={bool(existing)}; "
+                    f"cannot reuse it with communication={bool(communication)}."
+                )
+
     @staticmethod
     def _models_match(existing, requested):
         """Whether a framework built for ``existing`` can serve ``requested``.
