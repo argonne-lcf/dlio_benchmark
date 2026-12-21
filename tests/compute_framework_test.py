@@ -1038,7 +1038,7 @@ def test_non_training_workflows_skip_native_model_and_reject_checkpoint_early(mo
     monkeypatch.setattr(main_module.DLIOMPI, "get_instance", lambda: fake_mpi)
     monkeypatch.setattr(
         main_module.FrameworkFactory, "get_framework",
-        staticmethod(lambda fw, prof, model=None: seen_models.append(model) or Mock()),
+        staticmethod(lambda fw, prof, model=None, communication=None: seen_models.append(model) or Mock()),
     )
     monkeypatch.setattr(main_module.StorageFactory, "get_storage", lambda *a, **kw: Mock())
     monkeypatch.setattr(main_module, "StatsCounter", Mock)

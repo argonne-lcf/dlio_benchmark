@@ -449,7 +449,10 @@ train
      - number of epochs to simulate
    * - compute
      - False
-     - enable native model training when a native ``model.name`` is configured: each training batch runs the forward pass, loss and optimizer step, and each evaluation batch runs the forward pass and loss without updating the model. Native compute supports one MPI rank only, because gradients are not synchronized, and cannot be combined with checkpointing. With the ``default`` or ``sleep`` model, compute stays simulated and ``computation_time`` must be set.
+     - enable native model training when a native ``model.name`` is configured: each training batch runs the forward pass, loss and optimizer step, and each evaluation batch runs the forward pass and loss without updating the model. With more than one MPI rank, native compute needs the PyTorch framework and ``communication: True``; native TensorFlow compute runs on one rank only. Native compute cannot be combined with checkpointing. With the ``default`` or ``sleep`` model, compute stays simulated and ``computation_time`` must be set.
+   * - communication
+     - False
+     - synchronize gradients across MPI ranks for native PyTorch compute: the model is wrapped in ``DistributedDataParallel`` and the process group is initialized from the MPI rank and size. The backend defaults to NCCL on CUDA and gloo otherwise; ``TORCH_DISTRIBUTED_BACKEND`` (case-insensitive) overrides it, both when the process group is created and when an existing one is checked against MPI. Every rank uses rank 0's ``MASTER_ADDR`` and ``MASTER_PORT``; when they are unset or empty on rank 0, its hostname and port 2345 are used. Set ``MASTER_PORT`` per run when several runs share a node. Reader workers may use any ``multiprocessing_context``, including the default ``fork``: they start after CUDA and the process group are set up, but use neither. With one rank it is turned off with a warning. It has no effect on simulated compute.
    * - computation_time
      - 0.0
      - | emulated computation time per step in second
@@ -471,7 +474,7 @@ train
 
   To get the simulated computation time, one has to run the actual workload and get out the timing information. 
 
-  In actual distributed training, the communication overhead will increase the time per time step. In DLIO however, we do not simulate communication. Therefore, one can in principle include the communication time as part of `computation_time`. 
+  In actual distributed training, the communication overhead will increase the time per time step. With simulated compute, DLIO does not model communication, so one can in principle include the communication time as part of `computation_time`. With native PyTorch compute and ``communication: True``, the gradient all-reduce runs during the backward pass and is part of the measured compute time.
 
 
 evaluation
