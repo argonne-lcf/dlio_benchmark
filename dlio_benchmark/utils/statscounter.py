@@ -84,7 +84,6 @@ class StatsCounter(object):
             self.steps = max_steps
         self.metric_steps = self.steps - (self.args.metric_exclude_end_steps + self.args.metric_exclude_start_steps)
         self.metric_start_step = self.args.metric_exclude_start_steps
-        self.metric_end_step = self.steps - 1 - self.args.metric_exclude_end_steps 
         if self.comm.rank == 0:
             self.logger.info(f"{utcnow()} Metric calculation will exclude the beginning {self.args.metric_exclude_start_steps} and end {self.args.metric_exclude_end_steps} steps, only includes {self.metric_steps} steps.")
         self.steps_eval = math.floor(self.args.num_samples_per_file * self.args.num_files_eval / self.args.batch_size_eval / self.args.comm_size)
@@ -184,8 +183,8 @@ class StatsCounter(object):
                 self.summary['metric']['train_io_stdev_MB_per_second'] = np.std(train_throughput)*self.record_size/1024./1024.
             
             if self.args.do_eval:
-                eval_au = np.array(self.comm.allreduce(self.eval_au))/self.comm.size
-                eval_throughput = self.comm.allreduce(self.eval_throughput)
+                eval_au = self.comm.allreduce(np.array(self.eval_au)) / self.comm.size
+                eval_throughput = self.comm.allreduce(np.array(self.eval_throughput))
                 self.summary['metric']['eval_au_percentage'] = list(eval_au)
                 self.summary['metric']['eval_au_mean_percentage'] = np.mean(eval_au)
                 if self.summary['metric']['eval_au_mean_percentage'] >=self.args.au*100:
@@ -233,6 +232,7 @@ class StatsCounter(object):
             else:
                 self.logger.output(f"{ts} Starting epoch {epoch}: {self.steps} steps expected")
         # Initialize dicts for the current epoch
+        self._train_block_seconds = {}
         self.output[epoch] = {}
         self.output[epoch]['load'] = {}
         self.output[epoch]['proc'] = {}
@@ -243,17 +243,11 @@ class StatsCounter(object):
             self.output[epoch]['host_meminfo'] = lines_to_dict(open("/proc/meminfo", "r").read())
 
     def end_train(self, epoch, steps):
-        au = np.array([self.output[epoch]['au'][k] for k in self.output[epoch]['au']])
-        throughput = np.array([self.output[epoch]['throughput'][k] for k in self.output[epoch]['throughput']])
-        steps = np.array([len(self.output[epoch]['proc'][k]) for k in self.output[epoch]['throughput']])
-        if (np.sum(steps)==0):
-            au = 0.0
-            throughput = 0.0
-        else:
-            au = np.sum(au*steps)/np.sum(steps)
-            throughput = np.sum(throughput*steps)/np.sum(steps)
-        self.train_au.append(au)
-        self.train_throughput.append(throughput)
+        seconds = self._train_block_seconds
+        duration = sum(seconds.values())
+        for metric, history in [('au', self.train_au), ('throughput', self.train_throughput)]:
+            weighted = sum(self.output[epoch][metric][key] * elapsed for key, elapsed in seconds.items())
+            history.append(weighted / duration if duration else 0.0)
 
         ts = utcnow()
         duration = pd.to_datetime(ts) - pd.to_datetime(self.per_epoch_stats[epoch]['start'])
@@ -261,7 +255,8 @@ class StatsCounter(object):
         self.per_epoch_stats[epoch]['end'] = ts
         self.per_epoch_stats[epoch]['duration'] = duration
         if self.my_rank == 0:
-            self.logger.output(f"{ts} Ending epoch {epoch} - {np.sum(steps)} steps completed in {duration} s")
+            steps = sum(len(block) for block in self.output[epoch]['proc'].values())
+            self.logger.output(f"{ts} Ending epoch {epoch} - {steps} steps completed in {duration} s")
 
     def start_eval(self, epoch):
         self.start_timestamp = time()
@@ -337,7 +332,13 @@ class StatsCounter(object):
             if self.args.do_train:
                 self.logger.output(f"{utcnow()} Epoch {epoch} - Block {block} [Training] Accelerator Utilization [AU] (%): {self.output[epoch]['au'][f'block{block}']:.4f}")
                 self.logger.output(f"{utcnow()} Epoch {epoch} - Block {block} [Training] Throughput (samples/second): {self.output[epoch]['throughput'][f'block{block}']*self.comm_size:.4f}")
-                self.logger.output(f"{utcnow()} Epoch {epoch} - Block {block} [Training] Computation time per step (second): {np.mean(self.output[epoch]['compute'][f'block{block}'][self.metric_start_step:self.metric_end_step+1]):.4f}+/-{np.std(self.output[epoch]['compute'][f'block{block}'][self.metric_start_step:self.metric_end_step+1]):.4f} (set value: {self.args.computation_time})")
+                measured = self._measured_compute_times(epoch, f'block{block}')
+                if measured:
+                    self.logger.output(
+                        f"{utcnow()} Epoch {epoch} - Block {block} [Training] Computation time per step "
+                        f"(second): {np.mean(measured):.4f}+/-{np.std(measured):.4f} "
+                        f"(set value: {self.args.computation_time})"
+                    )
 
     def start_save_ckpt(self, epoch, block, steps_taken):
         ts = utcnow()
@@ -399,17 +400,26 @@ class StatsCounter(object):
             self.output[epoch]['compute']=[self.computation_time]
         self.logger.info(f"{utcnow()} Rank {self.my_rank} step {step} processed {self.batch_size} samples in {duration:.4f}s)")
 
+    def _measured_compute_times(self, epoch, key):
+        # Checkpoints can end a block before the last step of the epoch.
+        stop = -self.args.metric_exclude_end_steps or None
+        return self.output[epoch]['compute'][key][self.metric_start_step:stop]
+
     def compute_metrics_train(self, epoch, block):
         key = f"block{block}"
-        total_compute_time = np.sum(self.output[epoch]['compute'][key][self.metric_start_step:self.metric_end_step+1])
-        total_time = self.end_timestamp - self.start_timestamp - np.sum(self.output[epoch]['proc'][key][:self.metric_start_step]) - np.sum(self.output[epoch]['proc'][key][self.metric_end_step+1:])
-        if (total_compute_time==0):
-            au=0.0
-        else:
-            au = total_compute_time / total_time
-        throughput = (len(self.output[epoch]['compute'][key]) - 2)/(total_time)*self.batch_size
-        self.output[epoch]['au'][key] = au*100
-        self.output[epoch]['throughput'][key] = throughput
+        measured = self._measured_compute_times(epoch, key)
+        proc = self.output[epoch]['proc'][key]
+        start = self.metric_start_step
+        stop = start + len(measured)
+        total_time = self.end_timestamp - self.start_timestamp - np.sum(proc[:start]) - np.sum(proc[stop:])
+        if not measured or total_time <= 0:
+            self._train_block_seconds[key] = 0.0
+            self.output[epoch]['au'][key] = 0.0
+            self.output[epoch]['throughput'][key] = 0.0
+            return
+        self._train_block_seconds[key] = total_time
+        self.output[epoch]['au'][key] = 100 * np.sum(measured) / total_time
+        self.output[epoch]['throughput'][key] = len(measured) * self.batch_size / total_time
 
     def compute_metrics_eval(self, epoch):
         key = 'eval'
